@@ -1,0 +1,11 @@
+lang en
+
+# Omitting a narrated scene's duration automatically fits the speech.
+scene "Hello from Vidterminal"
+  say "A coding agent can direct a video with just a few lines."
+  transition wipe-left 300ms
+
+scene "Bonjour !"
+  bg #273C60
+  say "Vous pouvez aussi choisir la langue de la narration." lang=fr voice=F2
+  voice-fx fade-out duration=200ms

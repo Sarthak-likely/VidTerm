@@ -38,7 +38,7 @@
  */
 #define _GNU_SOURCE
 #define NCURSESPP_IMPLEMENTATION
-#include "ncursespp.h"
+#include "dependencies/ncursespp/ncursespp.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -1885,47 +1885,55 @@ static void jobs_poll(void) {
 /* ================================================================== */
 /* Vidterminal integration                                             */
 /* ================================================================== */
-static char VT[PATH_MAX];
+static char VT[PATH_MAX], vt_dir[PATH_MAX];
 static int vt_ok;
 
-static void vt_locate(void) {
-    char cand[8][PATH_MAX];
-    int n = 0;
+static int vt_find_command(const char *name, char out[PATH_MAX]) {
+    for (const char *p = getenv("PATH"); p && *p;) {
+        size_t n = strcspn(p, ":");
+        if (n && n < PATH_MAX) {
+            int len = snprintf(out, PATH_MAX, "%.*s/%s", (int)n, p, name);
+            if (len > 0 && len < PATH_MAX && file_exists(out) && access(out, X_OK) == 0) return 1;
+        }
+        p = p[n] ? p + n + 1 : NULL;
+    }
+    return 0;
+}
+
+static void vt_init(const char *arg0) {
     char exe[PATH_MAX];
-    if (S.vt_path[0]) scopy(cand[n++], PATH_MAX, S.vt_path);
-    if (getenv("VIDTERMINAL")) scopy(cand[n++], PATH_MAX, getenv("VIDTERMINAL"));
-    ssize_t len = readlink("/proc/self/exe", exe, sizeof exe - 1);
-    if (len > 0) {
-        exe[len] = 0;
-        char *sl = strrchr(exe, '/');
-        if (sl) {
-            *sl = 0;
-            snprintf(cand[n++], PATH_MAX, "%.3800s/../Vidterminal/vidterminal.py", exe);
-            snprintf(cand[n++], PATH_MAX, "%.3800s/vidterminal.py", exe);
-            snprintf(cand[n++], PATH_MAX, "%.3800s/../vidterminal.py", exe);
+    ssize_t len = readlink("/proc/self/exe", exe, sizeof exe);
+    if (len > 0 && (size_t)len < sizeof exe) exe[len] = 0;
+    else {
+        char path[PATH_MAX];
+        if (!arg0 || !*arg0) return;
+        if (!strchr(arg0, '/')) {
+            if (!vt_find_command(arg0, path)) return;
+            arg0 = path;
         }
+        if (!realpath(arg0, exe)) return;
     }
-    if (getenv("HOME")) snprintf(cand[n++], PATH_MAX, "%.3800s/Vidterminal/vidterminal.py", getenv("HOME"));
-    snprintf(cand[n++], PATH_MAX, "vidterminal.py");
+    path_dir(exe, vt_dir, sizeof vt_dir);
+}
+
+static int vt_select(const char *path) {
+    if (!file_exists(path)) return 0;
+    path_abs(path, VT, sizeof VT);
+    vt_ok = 1;
+    return 1;
+}
+
+static void vt_locate(const char *dir) {
+    static const char bundled[] = "dependencies/vidterminal/vidterminal.py";
+    char path[PATH_MAX];
     vt_ok = 0;
-    for (int i = 0; i < n; i++) {
-        if (file_exists(cand[i])) {
-            path_abs(cand[i], VT, sizeof VT);
-            vt_ok = 1;
-            return;
-        }
+    VT[0] = 0;
+    if (vt_select(S.vt_path) || vt_select(getenv("VIDTERMINAL"))) return;
+    if (*dir && strlen(dir) + sizeof bundled < sizeof path) {
+        path_join(path, sizeof path, dir, bundled);
+        if (vt_select(path)) return;
     }
-    /* an installed `vidterminal` command on PATH */
-    const char *pathenv = getenv("PATH");
-    if (pathenv) {
-        char *dup = strdup(pathenv), *save = NULL;
-        for (char *d = strtok_r(dup, ":", &save); d; d = strtok_r(NULL, ":", &save)) {
-            char p[PATH_MAX];
-            snprintf(p, sizeof p, "%.3000s/vidterminal", d);
-            if (access(p, X_OK) == 0) { scopy(VT, sizeof VT, p); vt_ok = 1; break; }
-        }
-        free(dup);
-    }
+    if (vt_find_command("vidterminal", path)) vt_select(path);
 }
 
 /* argv for `vidterminal <args...>`; args NULL-terminated. */
@@ -6167,7 +6175,8 @@ static void help_viewer(void) {
         "Click the gutter to select a line · wheel scrolls · click scenes, media, timeline and status items\n"
         "\n# Tips\n"
         "Pasting is detected and keeps your indentation. Settings live in ~/.config/vidterm.\n"
-        "Sounds are off by default (View → Sounds). Set VIDTERMINAL to point at vidterminal.py.\n";
+        "Sounds are off by default (View → Sounds).\n"
+        "Vidterminal is bundled. Set VIDTERMINAL only to use a different engine.\n";
     viewer_run("Help", help);
 }
 
@@ -6309,7 +6318,7 @@ static void settings_dialog(void) {
     }
     ff[n] = (FormField){ .label = "Motion", .kind = FK_ENUM, .choices = MOTION_NAMES, .hint = "how popups and toasts move" };
     scopy(ff[n++].value, PATH_MAX, MOTION_NAMES[S.motion]);
-    ff[n] = (FormField){ .label = "vidterminal.py", .kind = FK_PATH, .width = 46, .optional = 1, .hint = "empty = detect automatically · Ctrl+T completes" };
+    ff[n] = (FormField){ .label = "vidterminal.py", .kind = FK_PATH, .width = 46, .optional = 1, .hint = "empty = use bundled engine · Ctrl+T completes" };
     scopy(ff[n++].value, PATH_MAX, S.vt_path);
     if (!form_dialog("Settings", NULL, ff, n, "Apply")) return;
     for (int i = 0; i < NTHEMES; i++) if (!strcmp(ff[0].value, THEMES[i].name)) S.theme = i;
@@ -6317,7 +6326,7 @@ static void settings_dialog(void) {
     for (int i = 0; i < 6; i++) *flags[i] = !strcmp(ff[2 + i].value, "yes");
     for (int i = 0; MOTION_NAMES[i]; i++) if (!strcmp(ff[8].value, MOTION_NAMES[i])) S.motion = i;
     scopy(S.vt_path, sizeof S.vt_path, ff[9].value);
-    vt_locate();
+    vt_locate(vt_dir);
     theme_apply();
     VLgen = -1;
     config_save();
@@ -9210,7 +9219,8 @@ static void usage(void) {
            "usage: vidterm [file]\n\n"
            "  -h, --help      show this help\n"
            "  --version       print the version\n\n"
-           "Environment: VIDTERMINAL=/path/to/vidterminal.py\n", APP_NAME, APP_VERSION);
+           "Uses the bundled Vidterminal engine by default.\n"
+           "Override: VIDTERMINAL=/path/to/vidterminal.py\n", APP_NAME, APP_VERSION);
 }
 
 static void shutdown_ui(void) {
@@ -9250,7 +9260,8 @@ int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
     config_load();
     recent_load();
-    vt_locate();
+    vt_init(argv[0]);
+    vt_locate(vt_dir);
     ai_load();
     buf_init(&D.buf);
     buf_reset(&D.buf);

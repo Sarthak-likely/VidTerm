@@ -1,8 +1,26 @@
-/* Exercise the agent state machine without a TTY or a live provider. */
+/* Exercise the agent state machine and engine discovery without a TTY. */
 #define main vidterm_main
 #include "../vidterm.c"
 #undef main
 #include <assert.h>
+
+static void test_bundled_engine(const char *arg0) {
+    char cwd[PATH_MAX], root[PATH_MAX], engine[PATH_MAX];
+    assert(getcwd(cwd, sizeof cwd));
+    vt_init(arg0);
+    assert(vt_dir[0]);
+    path_dir(vt_dir, root, sizeof root);
+    path_join(engine, sizeof engine, root, "dependencies/vidterminal/vidterminal.py");
+    assert(unsetenv("VIDTERMINAL") == 0);
+    assert(chdir(vt_dir) == 0);
+    vt_locate(root);
+    assert(vt_ok && !strcmp(VT, engine));
+
+    char *argv[8], *args[] = { "check", "../storyboard.film", NULL };
+    assert(vt_argv(argv, ARRAY_LEN(argv), args) == 4);
+    assert(!strcmp(argv[0], "python3") && !strcmp(argv[1], engine));
+    assert(chdir(cwd) == 0);
+}
 
 static unsigned effort_mask(const char *json) {
     JV model;
@@ -130,7 +148,9 @@ static void test_incomplete_tools(void) {
     }
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    (void)argc;
+    test_bundled_engine(argv[0]);
     test_effort();
     test_open_connection();
     test_timeout_and_cancel();

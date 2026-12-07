@@ -1,0 +1,20 @@
+{
+  "width": 960,
+  "height": 540,
+  "fps": 30,
+  "scenes": [
+    {
+      "title": "Made in the terminal",
+      "duration": 2.5,
+      "bg": {"type": "gradient", "from": "#121629", "to": "#422D74"},
+      "effects": ["fade-in"],
+      "transition": {"type": "fade", "duration": 0.4}
+    },
+    {
+      "title": "One JSON file. One MP4.",
+      "duration": 2.5,
+      "bg": "#133C45",
+      "effects": ["vignette"]
+    }
+  ]
+}

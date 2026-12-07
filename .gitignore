@@ -4,6 +4,9 @@
 /vidterm_tcc
 /tests/agent_test
 
+# Python bytecode from the bundled Vidterminal engine
+__pycache__/
+
 # Rendered output and generated captions/posters
 /outputs/
 /ncursespp/*.mp4

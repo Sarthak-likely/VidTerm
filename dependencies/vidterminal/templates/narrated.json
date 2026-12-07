@@ -1,0 +1,20 @@
+{
+  "lang": "en",
+  "scenes": [
+    {
+      "title": "Hello from Vidterminal",
+      "narration": "You can make a video right from your terminal.",
+      "transition": {"type": "wipe-left", "duration": 0.3}
+    },
+    {
+      "title": "Bonjour !",
+      "bg": "#273C60",
+      "narration": {
+        "text": "Vous pouvez aussi choisir la langue de la narration.",
+        "lang": "fr",
+        "voice": "F2",
+        "effects": [{"name": "fade-out", "params": {"duration": 0.2}}]
+      }
+    }
+  ]
+}

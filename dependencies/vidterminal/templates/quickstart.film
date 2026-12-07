@@ -1,0 +1,12 @@
+# Project settings go before the first scene.
+canvas 960x540
+export 720p
+
+scene "Made in the terminal" 2.5s
+  gradient #121629 #422D74
+  effect fade-in duration=300ms
+  transition fade 400ms
+
+scene "One script. One MP4." 2.5s
+  bg #133C45
+  effect vignette
