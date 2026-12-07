@@ -1,0 +1,7 @@
+canvas 1280x720
+fps 30
+
+scene
+  duration 3s
+  gradient #101827 #39376A
+  text "Hello, VidTerm!" size=72 color=#FFFFFF bold=true

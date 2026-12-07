@@ -1,0 +1,256 @@
+canvas 1280x720
+fps 30
+export 720p
+lang en
+captions burn auto=true lang=eng size=11 margin=14
+music "assets/ambient.wav" volume=0.16
+music-fx fade-out duration=3s
+
+# 01 — title
+scene
+  duration 10s
+  gradient #070B14 #0E2036
+  overlay "assets/backdrop.png" x=0 y=0 width=1 opacity=0.55
+  overlay "assets/mark.png" x=0.29 y=0.26 width=0.42
+  text "A zero-dependency C11 terminal UI library" size=34 color=#8FE9DA y=0.60
+  text "source-compatible with ncurses · one header · no terminfo" size=21 color=#8CA0BA y=0.69
+  say "ncurses plus plus. A complete terminal user interface library, rebuilt from scratch in a single C11 header."
+  transition fade 500ms
+
+# 02 — live demo
+scene
+  video "assets/demo.mp4" in=2s out=18s
+  say "No libncurses, no terminfo. It talks to the terminal directly through POSIX termios, ioctl, and poll, speaking VT100 and xterm escape sequences. Everything you see here is drawn by one file: ncursespp.h."
+  transition fade 400ms
+
+# 03 — hello world
+scene
+  gradient #080D17 #122238
+  overlay "assets/backdrop.png" x=0 y=0 width=1 opacity=0.5
+  overlay "assets/hello_code.png" x=0.03 y=0.14 width=0.50
+  text "One define. One include." size=40 bold=true color=#EAF3FF x=0.57 y=0.18
+  text "initscr · windows · colors" size=23 color=#BFD2E6 x=0.57 y=0.33
+  text "addstr · refresh · getch" size=23 color=#BFD2E6 x=0.57 y=0.41
+  text "endwin" size=23 color=#BFD2E6 x=0.57 y=0.49
+  text "a complete app on one page" size=21 bold=true color=#3BE0C0 x=0.57 y=0.60
+  say "A program starts with one define and one include. Then it is the ncurses you already know: initscr, windows, colors, addstr, refresh, getch, endwin. A complete application fits on one page."
+  transition fade 400ms
+
+# 04 — architecture
+scene
+  gradient #080D17 #101C30
+  overlay "assets/backdrop.png" x=0 y=0 width=1 opacity=0.45
+  overlay "assets/arch.png" x=0.06 y=0.12 width=0.88
+  say "Every window is a double-buffered cell grid. Drawing stays in memory. On refresh, ncurses plus plus diffs front and back, emits only the cursor moves and color changes that differ, and flushes the entire frame in a single write syscall."
+  transition fade 400ms
+
+# 05 — source compatibility
+scene
+  gradient #080D17 #122238
+  overlay "assets/backdrop.png" x=0 y=0 width=1 opacity=0.5
+  overlay "assets/classic_code.png" x=0.04 y=0.20 width=0.48
+  text "Source-compatible" size=44 bold=true color=#EAF3FF x=0.56 y=0.18
+  text "windows · pads · panels" size=23 color=#BFD2E6 x=0.56 y=0.33
+  text "menus · forms" size=23 color=#BFD2E6 x=0.56 y=0.41
+  text "narrow + wide-character API" size=23 color=#BFD2E6 x=0.56 y=0.49
+  text "about 500 functions" size=24 bold=true color=#3BE0C0 x=0.56 y=0.59
+  say "The API is source compatible. Windows, pads, input, color pairs, wide characters, panels, menus, and forms. Roughly five hundred functions, so classic ncurses code compiles unchanged."
+  transition fade 400ms
+
+# 06 — input events
+scene
+  video "assets/demo.mp4" in=8s out=18s
+  overlay "assets/scrim.png" x=0 y=0 width=1 opacity=0.92
+  overlay "assets/events_code.png" x=0.50 y=0.22 width=0.46
+  text "Input, decoded" size=42 bold=true color=#EAF3FF x=0.05 y=0.16
+  text "KEY_* constants" size=23 color=#CFE0F0 x=0.05 y=0.30
+  text "SGR mouse + focus" size=23 color=#CFE0F0 x=0.05 y=0.38
+  text "resize events" size=23 color=#CFE0F0 x=0.05 y=0.46
+  text "UTF-8 code points" size=23 color=#CFE0F0 x=0.05 y=0.54
+  say "Input is decoded for you. Arrow keys and function keys become the familiar KEY constants. Mouse clicks, focus changes, and terminal resizes arrive through getch. UTF-8 text comes through as code points, not raw bytes."
+  transition fade 400ms
+
+# 07 — companion libraries
+scene
+  video "assets/companions.mp4" in=1s out=15s
+  overlay "assets/companions_code.png" x=0.62 y=0.55 width=0.34
+  say "The companion libraries live in the same header. Panels stack windows and composite them in order. Menus handle selection and scrolling. Forms provide editable fields, validation, and built-in field types. Nothing extra to link."
+  transition fade 400ms
+
+# 08 — unicode and color
+scene
+  video "assets/stress7.mp4" in=1s out=8s
+  overlay "assets/scrim.png" x=0 y=0 width=1 opacity=0.78
+  text "Unicode and color" size=42 bold=true color=#EAF3FF x=0.04 y=0.08 box=#07101C
+  text "wide glyphs + emoji" size=22 color=#CFE0F0 x=0.04 y=0.22 box=#07101C
+  text "East Asian widths" size=22 color=#CFE0F0 x=0.04 y=0.29 box=#07101C
+  text "24-bit RGB" size=22 color=#CFE0F0 x=0.04 y=0.36 box=#07101C
+  text "per-cell blending" size=22 color=#CFE0F0 x=0.04 y=0.43 box=#07101C
+  say "It speaks Unicode: wide glyphs, East Asian widths, box drawing, and emoji. Color goes beyond the classic pairs to full twenty-four-bit RGB, with gradients, transparency, and per-cell blending."
+  transition fade 400ms
+
+# 09 — modern extensions
+scene
+  gradient #080D17 #122238
+  overlay "assets/backdrop.png" x=0 y=0 width=1 opacity=0.5
+  overlay "assets/modern_code.png" x=0.03 y=0.20 width=0.46
+  text "Modern by default" size=42 bold=true color=#EAF3FF x=0.54 y=0.16
+  text "markup + gradients" size=23 color=#BFD2E6 x=0.54 y=0.31
+  text "transparent overlays" size=23 color=#BFD2E6 x=0.54 y=0.39
+  text "progress + hyperlinks" size=23 color=#BFD2E6 x=0.54 y=0.47
+  text "OSC clipboard" size=23 color=#BFD2E6 x=0.54 y=0.55
+  text "truecolor helpers" size=23 color=#BFD2E6 x=0.54 y=0.63
+  say "Modern conveniences are built in. Print styled markup with inline tags. Ramp gradient text across a line. Draw transparent overlay windows, progress bars, hyperlinks, and copy to the system clipboard with OSC fifty-two."
+  transition fade 400ms
+
+# 10 — animation
+scene
+  video "assets/anim_sample.mp4" in=1s out=14s
+  text "anim_sample.c — easing · keyframes · tweens" size=22 bold=true color=#EAF3FF y=0.035 box=#07101C
+  say "Animation uses easings, keyframe timelines, and scheduled tweens. One update loop keeps motion smooth at sixty frames per second while still handling input and resize."
+  transition fade 400ms
+
+# 11 — sound
+scene
+  video "assets/christmas.mp4" in=4s out=12s
+  text "Terminal sound" size=36 bold=true color=#EAF3FF x=0.03 y=0.08 box=#07101C
+  text "ALSA probed at runtime" size=21 color=#3BE0C0 x=0.03 y=0.16 box=#07101C
+  say "It can even make sound. The library probes ALSA at runtime, then synthesizes tones and multi-voice songs with no compile-time audio dependency."
+  transition fade 400ms
+
+# 12 — demo catalog
+scene
+  gradient #080D17 #122238
+  overlay "assets/backdrop.png" x=0 y=0 width=1 opacity=0.5
+  overlay "assets/demos_card.png" x=0.04 y=0.12 width=0.52
+  text "Nine demos included" size=38 bold=true color=#EAF3FF x=0.60 y=0.18
+  text "showcase · stress · 3D" size=22 color=#BFD2E6 x=0.60 y=0.33
+  text "maze · animation · trig" size=22 color=#BFD2E6 x=0.60 y=0.41
+  text "story · christmas · diwali" size=22 color=#BFD2E6 x=0.60 y=0.49
+  text "all build from the same header" size=20 bold=true color=#3BE0C0 x=0.60 y=0.60
+  say "The repository ships nine complete demos, not just tests: an interactive showcase, a ten-level stress test, twenty ray-cast 3D scenes, a first-person maze, an animation sampler, a unit-circle explainer, an animated short, and two festival scenes."
+  transition fade 400ms
+
+# 13 — story
+scene
+  video "assets/story.mp4" in=3s out=12s
+  text "story.c" size=22 bold=true color=#EAF3FF x=0.03 y=0.04 box=#07101C
+  say "story dot C is a tiny animated film: stars, a lighthouse, and a fallen star, drawn entirely with cells and color."
+  transition fade 300ms
+
+# 14-16 — festival / explainer montage
+scene
+  duration 5s
+  video "assets/trig.mp4" in=2s out=7s
+  text "trig.c — unit circle" size=22 bold=true color=#EAF3FF x=0.03 y=0.04 box=#07101C
+  transition fade 200ms
+
+scene
+  duration 4s
+  video "assets/christmas.mp4" in=2s out=6s
+  text "christmas.c" size=22 bold=true color=#EAF3FF x=0.03 y=0.04 box=#07101C
+  transition fade 200ms
+
+scene
+  duration 4s
+  video "assets/diwali.mp4" in=8s out=12s
+  text "diwali.c" size=22 bold=true color=#EAF3FF x=0.03 y=0.04 box=#07101C
+  transition fade 200ms
+
+# 17 — stress test
+scene
+  video "assets/stress4.mp4" in=1s out=16s
+  overlay "assets/scrim.png" x=0 y=0 width=1 opacity=0.62
+  text "10 escalating stress levels" size=24 color=#EAF3FF x=0.04 y=0.08 box=#07101C
+  text "measured FPS · frame cost · smoothness" size=20 color=#3BE0C0 x=0.04 y=0.14 box=#07101C
+  say "Performance is measured, not guessed. Ten escalating stress levels push particles, transparent windows, chained tweens, keyframes, effects, and wide glyphs. Each run reports FPS, frame cost, and a smoothness score."
+  transition fade 400ms
+
+# 18 — stress montage
+scene
+  duration 4s
+  video "assets/stress2.mp4" in=1s out=5s
+  text "level 02 — flowing gradient" size=22 bold=true color=#EAF3FF x=0.03 y=0.04 box=#07101C
+  transition fade 150ms
+
+scene
+  duration 4s
+  video "assets/stress7.mp4" in=1s out=5s
+  text "level 07 — glow and fade" size=22 bold=true color=#EAF3FF x=0.03 y=0.04 box=#07101C
+  transition fade 150ms
+
+scene
+  duration 4s
+  video "assets/stress9.mp4" in=1s out=5s
+  text "level 09 — wide-glyph chaos" size=22 bold=true color=#EAF3FF x=0.03 y=0.04 box=#07101C
+  transition fade 300ms
+
+# 19 — 3D renderer
+scene
+  video "assets/stress3d.mp4" in=1s out=12s
+  overlay "assets/scrim.png" x=0 y=0 width=1 opacity=0.45
+  text "20 ray-cast scenes" size=42 bold=true color=#EAF3FF x=0.05 y=0.10
+  text "Mandelbulb · solids · Unicode half-blocks · live FPS" size=22 color=#CFE0F0 x=0.05 y=0.22
+  say "The same header renders true 3D. Twenty scenes use Unicode half blocks as a two-sample-per-cell raster: a Mandelbulb, linked rings, a Menger sponge, a gyroid, and more."
+  transition fade 400ms
+
+# 20 — 3D montage
+scene
+  duration 4s
+  video "assets/s3d_sponge.mp4" in=2s out=6s
+  text "Menger sponge" size=22 bold=true color=#EAF3FF x=0.03 y=0.04 box=#07101C
+  transition fade 150ms
+
+scene
+  duration 4s
+  video "assets/s3d_rings.mp4" in=2s out=6s
+  text "linked rings" size=22 bold=true color=#EAF3FF x=0.03 y=0.04 box=#07101C
+  transition fade 150ms
+
+scene
+  duration 4s
+  video "assets/s3d_gyroid.mp4" in=2s out=6s
+  text "gyroid" size=22 bold=true color=#EAF3FF x=0.03 y=0.04 box=#07101C
+  transition fade 150ms
+
+scene
+  duration 4s
+  video "assets/s3d_drilled.mp4" in=2s out=6s
+  text "drilled cube" size=22 bold=true color=#EAF3FF x=0.03 y=0.04 box=#07101C
+  transition fade 150ms
+
+scene
+  duration 3s
+  video "assets/s3d_torus.mp4" in=2s out=5s
+  text "torus" size=22 bold=true color=#EAF3FF x=0.03 y=0.04 box=#07101C
+  transition fade 300ms
+
+# 21 — maze3d
+scene
+  video "assets/maze3d.mp4" in=1s out=14s
+  overlay "assets/scrim.png" x=0 y=0 width=1 opacity=0.45
+  text "maze3d" size=42 bold=true color=#EAF3FF x=0.05 y=0.10
+  text "ray casting · eased motion · braille minimap" size=22 color=#CFE0F0 x=0.05 y=0.22
+  say "maze3d turns the terminal into a first-person maze, with ray casting, eased movement, a braille minimap, and a fresh maze on every run."
+  transition fade 400ms
+
+# 22 — build
+scene
+  gradient #070B14 #10243A
+  overlay "assets/backdrop.png" x=0 y=0 width=1 opacity=0.5
+  overlay "assets/build_card.png" x=0.24 y=0.24 width=0.52
+  text "One include. One build." size=40 bold=true color=#EAF3FF y=0.13
+  text "gcc · tcc · valgrind · ASan" size=22 color=#3BE0C0 y=0.69
+  say "Build it with gcc or tcc. One header, one translation unit, and libm for the easing math. No package manager, no terminfo database, no runtime dependencies."
+  transition fade 500ms
+
+# 23 — close
+scene
+  duration 10s
+  gradient #070B14 #0E2036
+  overlay "assets/backdrop.png" x=0 y=0 width=1 opacity=0.6
+  overlay "assets/mark.png" x=0.30 y=0.28 width=0.40
+  text "One header. Zero dependencies." size=40 bold=true color=#EAF3FF y=0.60
+  text "ncursespp.h" size=24 color=#3BE0C0 y=0.69
+  say "ncurses plus plus. One header. Zero dependencies. Nothing else to install."
+  effect fade-out duration=800ms

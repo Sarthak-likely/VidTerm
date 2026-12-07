@@ -1,0 +1,26 @@
+# Build artifacts
+/vidterm
+/vidterm_asan
+/vidterm_tcc
+/tests/agent_test
+
+# Rendered output and generated captions/posters
+/outputs/
+/ncursespp/*.mp4
+/ncursespp/*.srt
+/ncursespp/*-poster.jpg
+
+# Keep source media used by the bundled .film examples
+!ncursespp/assets/*.mp4
+!ncursespp/assets/*.wav
+
+# Local configuration and secrets
+ai.conf
+.env
+.env.*
+*.local
+
+# Editor and OS files
+.DS_Store
+*~
+*.swp
