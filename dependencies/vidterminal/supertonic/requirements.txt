@@ -1,0 +1,8 @@
+# Native and Python dependencies for the bundled Supertonic TTS engine (v1.3.1).
+# The supertonic package itself is vendored in ./supertonic and installed by
+# setup.sh (no PyPI fetch needed for that part).
+onnxruntime>=1.20.0
+numpy>=1.21.0
+soundfile>=0.10.0
+huggingface-hub>=0.10.0
+sounddevice>=0.4.0

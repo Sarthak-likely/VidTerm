@@ -18,7 +18,7 @@ VidTerm is a true-colour terminal editor for writing, checking, and rendering `.
 - Python 3.10+ for storyboard validation and other engine features.
 - FFmpeg and FFprobe, with `libx264` for MP4 export. Titles and gradients also need FFmpeg's `drawtext` and `gradients` filters, respectively, and titles need a font.
 - `curl` for the optional AI-agent integration.
-- Supertonic for optional narration. The [wrapper](dependencies/vidterminal/supertonic/supertonic_tts.py) is bundled, but its Python packages and speech model are not. Set `SUPERTONIC_PYTHON` if you install them in a separate Python environment.
+- Supertonic for optional narration. The [wrapper](dependencies/vidterminal/supertonic/supertonic_tts.py), vendored Python package and installer are bundled; the runtime dependencies and speech model are installed on demand. See [Optional: narration with Supertonic](#optional-narration-with-supertonic).
 
 For example, on Arch Linux, install the build and render tools with:
 
@@ -46,6 +46,52 @@ python3 dependencies/vidterminal/vidterminal.py doctor
 python3 dependencies/vidterminal/vidterminal.py check storyboard.film
 python3 dependencies/vidterminal/vidterminal.py render storyboard.film -o outputs/hello.mp4 --json
 ```
+
+## Optional: narration with Supertonic
+
+Narration lines (`say "..."` in a `.film` storyboard) use the [Supertonic](https://github.com/Supertone-Inc/supertonic) TTS engine. This is optional; editing, checking and silent renders work without it. The wrapper, vendored Python package and setup script are included in this checkout.
+
+Run the installer once:
+
+```sh
+bash dependencies/vidterminal/supertonic/setup.sh
+```
+
+It creates a virtualenv at `~/.local/share/pipx/venvs/supertonic` (the path Vidterminal already looks for), installs the packages in [`requirements.txt`](dependencies/vidterminal/supertonic/requirements.txt), and copies the vendored `supertonic` package into it. The model is then downloaded from Hugging Face on the first narration render and cached in `~/.cache/supertonic3` (about 370 MB).
+
+For an offline install, put the model archive parts (`model/*.part*`) in [`dependencies/vidterminal/supertonic/model/`](dependencies/vidterminal/supertonic/model/) before running the script; it reassembles and extracts them instead of downloading. Extra environment variables:
+
+- `SUPERTONIC_CACHE_DIR` — change the model cache location.
+- `SUPERTONIC_TTS` — use a different `supertonic_tts.py` wrapper.
+- `SUPERTONIC_PYTHON` — use a specific Python interpreter for the wrapper.
+
+See [`dependencies/vidterminal/supertonic/README.md`](dependencies/vidterminal/supertonic/README.md) for details. In-editor WAV preview and sound effects use ALSA on Linux and are unavailable on macOS; rendered narration works on both.
+
+## Test on Linux (x86_64)
+
+The `VidTerm-linux-x86_64.zip` release bundle contains the Linux executable, editor and dependency sources, and the example storyboards and media. Extract it and run:
+
+```sh
+unzip VidTerm-linux-x86_64.zip
+cd VidTerm-linux-x86_64
+./vidterm --version
+./vidterm storyboard.film
+```
+
+The editor opens without additional tools. To check and render storyboards, install Python 3.10+ and FFmpeg with `libx264`, then run:
+
+```sh
+python3 dependencies/vidterminal/vidterminal.py doctor
+./vidterm storyboard.film
+```
+
+On Arch Linux, for example:
+
+```sh
+sudo pacman -S --needed python ffmpeg fontconfig noto-fonts
+```
+
+Narration is optional and needs the Supertonic setup described above.
 
 ## Test on macOS (Apple Silicon)
 
