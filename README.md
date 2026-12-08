@@ -7,12 +7,14 @@ VidTerm is a true-colour terminal editor for writing, checking, and rendering `.
 - UTF-8 editing with grouped undo/redo, mouse selection, soft wrapping, find/replace, and a command palette.
 - Live storyboard validation, scene outline, media browser, templates, and guided help.
 - Background renders with progress and logs, using the bundled Vidterminal engine.
-- Optional AI-agent panel for OpenAI-compatible endpoints. API-key overrides are stored locally in `~/.config/vidterm/ai.conf` with restrictive permissions.
+- Optional AI-agent panel for OpenAI-compatible endpoints. It reads providers and models from OpenCode's `opencode.json`, supports multiple custom providers, and can auto-detect a provider's models from its `/models` endpoint. API keys and other overrides are stored locally in `~/.config/vidterm/ai.conf` with restrictive permissions.
+- Web research in the agent: `search_web` and `fetch_url` tools let the model look up current topics before writing a storyboard. A free Wikipedia search works out of the box; configure a search API (Brave, Serper, Tavily, Bing, Exa, Parallel, Firecrawl, TinyFish, GitHub) under AI → Web search & fetch… for fresher coverage.
+- GitHub search in the agent: choose GitHub under AI → Web search & fetch… to search repositories through the GitHub REST API. It works without a key against `api.github.com`; add a personal access token for higher rate limits. Queries prefixed with `code:`, `issues:` or `users:` use GitHub's code, issue/pull-request and user search endpoints instead.
 - Terminal windows, input, colors, panels, menus, forms, and Unicode support without linking system ncurses.
 
 ## Requirements
 
-- A POSIX system with a C compiler (GCC or TCC) and `make`. A UTF-8 terminal is recommended.
+- A POSIX system with a C compiler (GCC, Clang, or TCC) and `make` to build from source. A UTF-8 terminal is recommended.
 - Python 3.10+ for storyboard validation and other engine features.
 - FFmpeg and FFprobe, with `libx264` for MP4 export. Titles and gradients also need FFmpeg's `drawtext` and `gradients` filters, respectively, and titles need a font.
 - `curl` for the optional AI-agent integration.
@@ -44,6 +46,38 @@ python3 dependencies/vidterminal/vidterminal.py doctor
 python3 dependencies/vidterminal/vidterminal.py check storyboard.film
 python3 dependencies/vidterminal/vidterminal.py render storyboard.film -o outputs/hello.mp4 --json
 ```
+
+## Test on macOS (Apple Silicon)
+
+The `VidTerm-macos-arm64.zip` test bundle contains the terminal executable, the editor and bundled dependency sources, and the example storyboards and media. The binary targets macOS 26.0 or newer, including Tahoe 26.2. Extract the whole ZIP and run these commands in Terminal from the extracted `VidTerm-macos-arm64` folder:
+
+```sh
+./vidterm --version
+./vidterm storyboard.film
+```
+
+The editor can open without additional tools. To check storyboards and render the starter MP4, install Python and the full FFmpeg build with [Homebrew](https://brew.sh/):
+
+```sh
+brew install python ffmpeg-full
+export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"
+python3 dependencies/vidterminal/vidterminal.py doctor
+./vidterm storyboard.film
+```
+
+`ffmpeg-full` is not added to `PATH` by default, so run the `export` in each new Terminal session before launching VidTerm. In the editor, press **F2** to check, **F5** to render, and **Ctrl+Q** to quit. On a Mac keyboard you may need to hold **Fn** for the function keys.
+
+The test executable is ad-hoc signed, not notarized. If macOS blocks it, you can build locally from the included source. Install the Command Line Tools with `xcode-select --install` if needed, then run:
+
+```sh
+MACOSX_DEPLOYMENT_TARGET=26.0 make -B CC=clang
+make test CC=clang
+./vidterm storyboard.film
+```
+
+To cross-compile the same target from Linux with Zig, run `make macos-arm64`. The output is `outputs/macos-arm64/vidterm`; keep `dependencies/` beside it when moving it into a test bundle.
+
+The in-editor WAV preview and sound effects rely on Linux ALSA and are unavailable on macOS. This does not affect audio in rendered videos. Narration is optional and requires a separate Supertonic installation; the test bundle does not include the speech model.
 
 ## Using the ncursespp header
 

@@ -535,6 +535,11 @@ def find_font():
         path = run(['fc-match', '-f', '%{file}', 'sans-serif'], 'Find system font', timeout=10)
         if Path(path).is_file():
             return Path(path)
+    if sys.platform == 'darwin':
+        for name in ('Supplemental/Arial.ttf', 'Helvetica.ttc'):
+            path = Path('/System/Library/Fonts') / name
+            if path.is_file():
+                return path
     for path in Path('/usr/share/fonts').rglob('*.ttf'):
         if path.is_file():
             return path

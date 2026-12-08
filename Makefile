@@ -1,11 +1,19 @@
 CFLAGS ?= -O2 -Wall -Wextra
 CC ?= $(shell command -v gcc || command -v tcc)
+ZIG ?= zig
 NCURSESPP = dependencies/ncursespp/ncursespp.h
+MACOS_ARM64 = outputs/macos-arm64/vidterm
 
 all: vidterm
 
 vidterm: vidterm.c $(NCURSESPP)
 	$(CC) -std=gnu11 $(CFLAGS) $(LDFLAGS) -o $@ $< -lm
+
+macos-arm64: $(MACOS_ARM64)
+
+$(MACOS_ARM64): vidterm.c $(NCURSESPP) Makefile
+	mkdir -p $(@D)
+	$(ZIG) cc -target aarch64-macos.26.0 -std=gnu11 $(CFLAGS) $(LDFLAGS) -o $@ $< -lm
 
 test: tests/agent_test
 	./tests/agent_test
@@ -22,6 +30,6 @@ tcc: vidterm.c $(NCURSESPP)
 	tcc -std=gnu11 -O2 -Wall -o vidterm_tcc $< -lm
 
 clean:
-	rm -f vidterm vidterm_asan vidterm_tcc tests/agent_test
+	rm -f vidterm vidterm_asan vidterm_tcc tests/agent_test $(MACOS_ARM64)
 
-.PHONY: all test asan tcc clean
+.PHONY: all macos-arm64 test asan tcc clean

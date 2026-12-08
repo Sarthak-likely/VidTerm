@@ -20,11 +20,13 @@
  *   AI agent      F11 slides in a chat panel. It streams from any OpenAI-
  *                 compatible endpoint (every provider/model in OpenCode's
  *                 opencode.json, V1 "provider" or V2 "providers", with {env:}/
- *                 {file:} keys, plus a custom provider) through curl, and drives
- *                 the editor with tool calls: read/edit lines, find & replace,
- *                 check and fix the storyboard, list effects/media, read the
- *                 guide, render (waiting for the result), save/open, views.
- *                 Keys stay out of argv; overrides live in ai.conf (mode 600).
+ *                 {file:} keys, plus multiple custom providers) through curl,
+ *                 and drives the editor with tool calls: read/edit lines, find
+ *                 & replace, check and fix the storyboard, list effects/media,
+ *                 read the guide, render (waiting for the result), save/open,
+ *                 views. Models can be detected from each provider's /models
+ *                 endpoint and are remembered in ai.conf. Keys stay out of
+ *                 argv; overrides live in ai.conf (mode 600).
  *   ncursespp     panels, the menu and form libraries, soft labels, pads, scroll
  *                 regions, wide-character cells, colour pairs resolved to 24-bit
  *                 RGB, markup strings, gradients, transparent overlays, tweens,
@@ -58,6 +60,10 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 #define APP_NAME    "VidTerm"
 #define APP_VERSION "2.0"
@@ -260,6 +266,13 @@ static int dir_exists(const char *p) {
 static const char *path_base(const char *p) {
     const char *s = strrchr(p, '/');
     return s ? s + 1 : p;
+}
+
+/* VidTerm edits storyboards: only .film files are welcome. */
+static int is_film_path(const char *p) {
+    const char *base = path_base(p);
+    const char *ext = strrchr(base, '.');
+    return ext && !strcasecmp(ext, ".film");
 }
 
 static void path_dir(const char *p, char *out, size_t n) {
@@ -1734,7 +1747,7 @@ static const char *j_str(JV *o, const char *key, const char *def) {
 /* ================================================================== */
 /* Background jobs (vidterminal subprocesses)                          */
 /* ================================================================== */
-enum { JOB_INSPECT, JOB_RENDER, JOB_CATALOG, JOB_TEMPLATE, JOB_GUIDE, JOB_DOCTOR, JOB_AI, JOB_AITEST, JOB_COUNT };
+enum { JOB_INSPECT, JOB_RENDER, JOB_CATALOG, JOB_TEMPLATE, JOB_GUIDE, JOB_DOCTOR, JOB_AI, JOB_AITEST, JOB_AIDETECT, JOB_COUNT };
 
 typedef struct Job {
     pid_t pid;
@@ -1901,11 +1914,17 @@ static int vt_find_command(const char *name, char out[PATH_MAX]) {
 }
 
 static void vt_init(const char *arg0) {
-    char exe[PATH_MAX];
+    char exe[PATH_MAX], path[PATH_MAX];
+    int found = 0;
+#ifdef __APPLE__
+    uint32_t size = sizeof path;
+    found = _NSGetExecutablePath(path, &size) == 0 && realpath(path, exe) != NULL;
+#elif defined(__linux__)
     ssize_t len = readlink("/proc/self/exe", exe, sizeof exe);
-    if (len > 0 && (size_t)len < sizeof exe) exe[len] = 0;
-    else {
-        char path[PATH_MAX];
+    found = len > 0 && (size_t)len < sizeof exe;
+    if (found) exe[len] = 0;
+#endif
+    if (!found) {
         if (!arg0 || !*arg0) return;
         if (!strchr(arg0, '/')) {
             if (!vt_find_command(arg0, path)) return;
@@ -2323,7 +2342,7 @@ enum {
     A_INS_EFFECT, A_INS_MEDIA, A_INS_SCENE, A_INS_TEXT, A_INS_COLOR, A_TEMPLATES, A_TUTORIAL,
     A_CHECK, A_RENDER, A_QUICK, A_CANCEL, A_LOG, A_DOCTOR,
     A_HELP, A_GUIDE, A_KEYTEST, A_ABOUT,
-    A_AGENT, A_AI_MODEL, A_AI_PROVIDERS, A_AI_CUSTOM, A_AI_TEST, A_AI_INSTR, A_AI_SYSTEM, A_AI_THINK, A_AGENT_DIAG, A_AI_CLEAR,
+    A_AGENT, A_AI_MODEL, A_AI_DETECT, A_AI_PROVIDERS, A_AI_CUSTOM, A_AI_TEST, A_AI_INSTR, A_AI_SYSTEM, A_AI_THINK, A_AGENT_DIAG, A_AI_CLEAR, A_AI_SEARCH,
     A_COUNT
 };
 
@@ -2393,15 +2412,17 @@ static const ActionInfo ACTIONS[] = {
     { A_KEYTEST, "Key tester", "", "see what the terminal sends" },
     { A_ABOUT, "About", "", "" },
     { A_AGENT, "Agent panel", "F11", "chat with an AI that edits, checks and renders for you" },
-    { A_AI_MODEL, "Model…", "Ctrl+T in panel", "every model from opencode.json" },
-    { A_AI_PROVIDERS, "Providers & API keys…", "", "keys, base URLs and a connection test" },
-    { A_AI_CUSTOM, "Custom provider…", "", "any OpenAI-compatible endpoint" },
+    { A_AI_MODEL, "Model…", "Ctrl+T in panel", "opencode.json, custom and detected models" },
+    { A_AI_DETECT, "Detect models…", "", "ask configured providers for their real /models list" },
+    { A_AI_PROVIDERS, "Providers & API keys…", "", "keys, base URLs, detection and a connection test" },
+    { A_AI_CUSTOM, "Custom provider…", "", "add another OpenAI-compatible endpoint" },
     { A_AI_TEST, "Test connection", "", "ask the model to reply OK" },
     { A_AI_INSTR, "Instructions…", "", "your own notes for the agent" },
     { A_AI_SYSTEM, "System prompt…", "", "open ~/.config/vidterm/system.prompt" },
     { A_AI_THINK, "Thinking mode…", "", "reasoning effort, where the selected model supports it" },
     { A_AGENT_DIAG, "Agent diagnosis", "", "provider, model, key, system prompt and live connection test" },
     { A_AI_CLEAR, "New conversation", "Ctrl+L in panel", "" },
+    { A_AI_SEARCH, "Web search & fetch…", "", "search_web / fetch_url tools: provider, endpoint and key" },
 };
 
 static const ActionInfo *action_info(int id) {
@@ -2439,7 +2460,7 @@ static const MenuDef MENUS[] = {
     { "Insert", { A_INS_SCENE, A_INS_TEXT, A_INS_COLOR, 0, A_INS_EFFECT, A_INS_MEDIA, 0, A_TEMPLATES,
                   A_TUTORIAL, -1 } },
     { "Video", { A_CHECK, A_RENDER, A_QUICK, A_CANCEL, 0, A_LOG, A_DOCTOR, -1 } },
-    { "AI", { A_AGENT, A_AI_MODEL, A_AI_PROVIDERS, A_AI_CUSTOM, A_AI_TEST, 0, A_AI_INSTR, A_AI_SYSTEM, A_AI_THINK, A_AGENT_DIAG, A_AI_CLEAR, -1 } },
+    { "AI", { A_AGENT, A_AI_MODEL, A_AI_DETECT, A_AI_PROVIDERS, A_AI_CUSTOM, A_AI_TEST, 0, A_AI_INSTR, A_AI_SYSTEM, A_AI_THINK, A_AGENT_DIAG, A_AI_CLEAR, A_AI_SEARCH, -1 } },
     { "Help", { A_HELP, A_GUIDE, A_TUTORIAL, A_KEYTEST, 0, A_ABOUT, -1 } },
 };
 #define NMENUS ARRAY_LEN(MENUS)
@@ -2472,6 +2493,15 @@ static int side_geom[4] = { -1, -1, -1, -1 };
 static int g_focus = 1, g_quit, g_caret_vis = -1, g_shape = -1;
 static double g_check_due;
 static TUI_Animator AN_PULSE, AN_SPIN, AN_MARQUEE;
+
+/* Mouse press-hold highlight: while a button is held over the editor, the
+ * cell under the pointer is lightened until the button is released. */
+static int g_hold = 0;
+static int g_hold_y = -1, g_hold_x = -1;
+
+/* Free scroll: set while the user scrolls with the wheel. While set, the
+ * view is not forced to keep the caret on screen; any caret move clears it. */
+static int g_manual_scroll = 0;
 
 typedef struct { wint_t s[512]; int n, caret, scroll; } LineEdit;
 
@@ -3028,6 +3058,12 @@ static void layout_compute(void) {
 }
 
 static void ensure_caret_visible(void) {
+    if (g_manual_scroll) {
+        /* free scroll: keep the view inside the buffer, but do not force
+         * the caret into view; the collision clears g_manual_scroll */
+        D.top = iclamp(D.top, 0, imax(0, VLn - LY.th));
+        return;
+    }
     int cv = vl_of(D.row, D.col);
     if (cv < D.top) D.top = cv;
     if (cv >= D.top + LY.th) D.top = cv - LY.th + 1;
@@ -3039,7 +3075,8 @@ static void ensure_caret_visible(void) {
 }
 
 static void scroll_view(int dv) {
-    D.top = iclamp(D.top + dv, 0, imax(0, VLn - LY.th / 2));
+    D.top = iclamp(D.top + dv, 0, imax(0, VLn - LY.th));
+    g_manual_scroll = 1;
     g_redraw = 1;
 }
 
@@ -3088,6 +3125,8 @@ static int g_cy = -1, g_cx = -1; /* caret requested by the base screen */
 static void sput(int y, int x, const char *s, uint32_t fg, uint32_t bg, attr_t a) {
     wtext(stdscr, y, x, s, fg, bg, a);
 }
+
+static int pos_from_screen(int y, int x, int *row, int *col);
 
 static void draw_menubar(void) {
     wfill(stdscr, 0, 0, COLS, T->panel);
@@ -3155,6 +3194,12 @@ static void draw_editor(void) {
     if (!has_sel) bracket_match(&br1, &bc1, &br2, &bc2);
     int cur_scene = scene_at_row(D.row);
     int hl_row = -1;
+
+    /* the cell under an active mouse press-hold, lightened while held */
+    int hold_r = -1, hold_c = -1;
+    if (g_hold && g_hold_y >= LY.ty0 && g_hold_y < LY.ty0 + LY.th &&
+        g_hold_x >= LY.tx0 && g_hold_x < LY.sb_x)
+        pos_from_screen(g_hold_y, g_hold_x, &hold_r, &hold_c);
 
     for (int r = 0; r < LY.th; r++) {
         int v = D.top + r, y = LY.ty0 + r;
@@ -3233,6 +3278,7 @@ static void draw_editor(void) {
             if (fm[c]) { bg = T->match; fg = T->text; }
             if (has_sel && sel_contains(vl->row, c)) { bg = T->sel; if (sy == SY_PLAIN) fg = T->text; }
             if ((vl->row == br1 && c == bc1) || (vl->row == br2 && c == bc2)) { a |= A_BOLD | A_UNDERLINE; fg = T->accent; }
+            if (vl->row == hold_r && c == hold_c) bg = rgb_lerp(bg, 0xFFFFFFu, 0.32f);
             wattrset(stdscr, a);
             wset_rgb(stdscr, fg, bg);
             wmove(stdscr, y, LY.tx0 + sx);
@@ -4262,7 +4308,7 @@ static int picker_run(Picker *pk, int w, int h) {
         if (r == 2 || (ev.type == EV_KEY && ev.key == KEY_ENTER)) {
             if (m && item_selectable(current_item(m))) {
                 pk->chosen = (int)(((PickItem *)item_userptr(current_item(m))) - pk->items);
-                if (!pk->keep_open) break;
+                break;
             }
             continue;
         }
@@ -4300,7 +4346,7 @@ static int picker_run(Picker *pk, int w, int h) {
             ITEM *it = current_item(m);
             if (item_selectable(it) && (rc == E_UNKNOWN_COMMAND || (rc == E_OK && it == before))) {
                 pk->chosen = (int)(((PickItem *)item_userptr(it)) - pk->items);
-                if (!pk->keep_open) break;
+                break;
             }
         }
     }
@@ -4908,6 +4954,7 @@ static void doc_reset_state(void) {
     hist_clear(UNDO, &undo_n);
     hist_clear(REDO, &redo_n);
     undo_break = 1;
+    g_manual_scroll = 0;
     D.row = D.col = D.top = D.left = 0;
     D.want_x = -1;
     sel_clear();
@@ -4921,6 +4968,11 @@ static void doc_reset_state(void) {
 static int load_file(const char *path) {
     char abs[PATH_MAX];
     path_abs(path, abs, sizeof abs);
+    if (!is_film_path(abs)) {
+        msg(MSG_ERR, "%s is not a .film storyboard", path_base(abs));
+        bell();
+        return 0;
+    }
     size_t len;
     char *data = read_file(abs, &len);
     if (!data) {
@@ -5079,8 +5131,9 @@ static void browse_fill(Picker *pk) {
             path_join(full, sizeof full, browse_dir, e->d_name);
             struct stat st;
             if (stat(full, &st)) continue;
-            char label[PATH_MAX], desc[64];
             int isdir = S_ISDIR(st.st_mode);
+            if (!isdir && !is_film_path(e->d_name)) continue;   /* only .film files */
+            char label[PATH_MAX], desc[64];
             snprintf(label, sizeof label, "%s%s", e->d_name, isdir ? "/" : "");
             if (isdir) snprintf(desc, sizeof desc, "folder");
             else if (st.st_size < 1024) snprintf(desc, sizeof desc, "%ld B", (long)st.st_size);
@@ -5137,7 +5190,6 @@ static void open_browser(void) {
     pk.on_key = browse_key;
     pk.ctx = typed;
     pk.start_sel = -1;
-    pk.keep_open = 1;
     browse_fill(&pk);
     for (;;) {
         char title[PATH_MAX + 16];
@@ -5165,6 +5217,7 @@ static void open_recent(void) {
     pk.title = "Open recent";
     pk.start_sel = -1;
     for (int i = 0; i < NRECENT; i++) {
+        if (!is_film_path(RECENT[i].path)) continue;
         char dir[PATH_MAX], desc[PATH_MAX + 32];
         path_dir(RECENT[i].path, dir, sizeof dir);
         snprintf(desc, sizeof desc, "%s · line %d", dir, RECENT[i].row + 1);
@@ -5180,6 +5233,7 @@ static void open_recent(void) {
 /* ================================================================== */
 static void goto_line(int line, int col) {
     sel_clear();
+    g_manual_scroll = 0;
     D.row = iclamp(line, 0, D.buf.count - 1);
     D.col = iclamp(col, 0, D.buf.lines[D.row].len);
     D.want_x = -1;
@@ -6162,11 +6216,15 @@ static void help_viewer(void) {
         "`F7` effects & transitions · `F8` scenes panel · `F9` render log · `F11` AI agent · `F12` settings\n"
         "\n# AI agent\n"
         "`F11` opens the agent panel: describe what you want and it edits, checks and renders through editor tools.\n"
-        "Models come from ~/.config/opencode/opencode.json (AI → Model…); keys and a custom provider live in AI → Providers.\n"
+        "Models come from ~/.config/opencode/opencode.json (AI → Model…); providers and multiple custom endpoints live in AI → Providers.\n"
+        "AI → Detect models… queries a provider's /models endpoint and remembers the result; custom providers do this automatically when added.\n"
+        "Add several custom providers in AI → Providers; press d there to remove one.\n"
         "AI → Agent diagnosis reports the selected provider, model, masked key source, system prompt and a live connection test.\n"
         "In the panel: `Enter` send · `Esc` back to the editor · `Ctrl+C` stop · `Ctrl+L` new chat · `Ctrl+T` model.\n"
         "The system prompt is ~/.config/vidterm/system.prompt (AI → System prompt…); delete it to restore the default.\n"
         "AI → Thinking mode… offers the reasoning levels advertised by the current model. Default leaves effort up to the provider.\n"
+        "AI → Web search & fetch… configures the search_web and fetch_url tools (provider, endpoint, key); without setup they fall back to a free Wikipedia search, great for topical subjects.\n"
+        "Choose GitHub for keyless repository search (add a token for higher limits); prefix queries with code:, issues: or users: for those GitHub APIs.\n"
         "Reasoning effort is not a time limit. The agent distinguishes waiting for the provider, receiving output and running tools.\n"
         "`Ctrl+E` adds a scene. The script is validated while you type; the failing line is marked with ✖.\n"
         "Colour literals like #39376A are previewed in place; the timeline shows each scene's colours.\n"
@@ -6341,8 +6399,9 @@ static void settings_dialog(void) {
 /*                                                                     */
 /* A chat panel docked on the right. It talks to any OpenAI-compatible */
 /* chat-completions endpoint (providers and models are read from       */
-/* OpenCode's opencode.json, plus a custom provider), streams replies  */
-/* through curl and lets the model drive the editor with tool calls.   */
+/* OpenCode's opencode.json, plus multiple custom providers, and models */
+/* can be discovered from each provider's /models endpoint), streams    */
+/* replies through curl and lets the model drive the editor with tools. */
 /* ================================================================== */
 
 /* ---- tiny string builder / JSON writer -------------------------------- */
@@ -6407,7 +6466,7 @@ typedef struct {
 
 typedef struct {
     char id[64], name[128], base[512], key[1024], key_from[200], pkg[96];
-    int custom, supported;
+    int custom, supported, ci;      /* ci = index into AIC.custom, -1 otherwise */
     AiModel *m;
     int nm;
 } AiProv;
@@ -6417,12 +6476,18 @@ static int AIPn;
 
 /* our own AI settings: ~/.config/vidterm/ai.conf (mode 0600, holds keys) */
 #define MAX_AI_OVR 24
+#define MAX_AI_CUSTOM 8
+typedef struct {
+    char id[64], name[128], base[512], key[1024], models[2048];
+} AiCustom;
 static struct {
     char model[256];
-    char custom_name[128], custom_base[512], custom_key[1024], custom_models[1024];
     char instructions[2048];
+    char search_type[64], search_base[512], search_key[1024];
     int n;
-    struct { char prov[64], key[1024], base[512]; } ovr[MAX_AI_OVR];
+    struct { char prov[64], key[1024], base[512], models[4096]; } ovr[MAX_AI_OVR];
+    AiCustom custom[MAX_AI_CUSTOM];
+    int ncustom;
 } AIC;
 
 static int AI_SEL_P = -1, AI_SEL_M = -1;
@@ -6558,6 +6623,7 @@ static void ai_conf_load(void) {
     memset(&AIC, 0, sizeof AIC);
     char *data = read_file(p, NULL);
     if (!data) return;
+    int legacy_custom = 0;
     char *save = NULL;
     for (char *ln = strtok_r(data, "\n", &save); ln; ln = strtok_r(NULL, "\n", &save)) {
         char *eq = strchr(ln, '=');
@@ -6565,22 +6631,51 @@ static void ai_conf_load(void) {
         *eq = 0;
         const char *v = eq + 1;
         if (!strcmp(ln, "model")) scopy(AIC.model, sizeof AIC.model, v);
-        else if (!strcmp(ln, "custom_name")) scopy(AIC.custom_name, sizeof AIC.custom_name, v);
-        else if (!strcmp(ln, "custom_base")) scopy(AIC.custom_base, sizeof AIC.custom_base, v);
-        else if (!strcmp(ln, "custom_key")) scopy(AIC.custom_key, sizeof AIC.custom_key, v);
-        else if (!strcmp(ln, "custom_models")) scopy(AIC.custom_models, sizeof AIC.custom_models, v);
         else if (!strcmp(ln, "instructions")) scopy(AIC.instructions, sizeof AIC.instructions, v);
-        else if ((!strncmp(ln, "key.", 4) || !strncmp(ln, "base.", 5)) && AIC.n < MAX_AI_OVR) {
-            int isk = ln[0] == 'k';
-            const char *prov = ln + (isk ? 4 : 5);
+        else if (!strcmp(ln, "search_type")) scopy(AIC.search_type, sizeof AIC.search_type, v);
+        else if (!strcmp(ln, "search_base")) scopy(AIC.search_base, sizeof AIC.search_base, v);
+        else if (!strcmp(ln, "search_key")) scopy(AIC.search_key, sizeof AIC.search_key, v);
+        /* the old single-provider keys map to the first custom entry */
+        else if (!strcmp(ln, "custom_name")) { scopy(AIC.custom[0].name, sizeof AIC.custom[0].name, v); legacy_custom = 1; }
+        else if (!strcmp(ln, "custom_base")) { scopy(AIC.custom[0].base, sizeof AIC.custom[0].base, v); legacy_custom = 1; }
+        else if (!strcmp(ln, "custom_key")) { scopy(AIC.custom[0].key, sizeof AIC.custom[0].key, v); legacy_custom = 1; }
+        else if (!strcmp(ln, "custom_models")) { scopy(AIC.custom[0].models, sizeof AIC.custom[0].models, v); legacy_custom = 1; }
+        else if (!strncmp(ln, "custom.", 7) && isdigit((unsigned char)ln[7])) {
+            char *end = NULL;
+            long idx = strtol(ln + 7, &end, 10);
+            if (!end || *end != '.' || idx < 1 || idx > MAX_AI_CUSTOM) continue;
+            AiCustom *c = &AIC.custom[idx - 1];
+            const char *field = end + 1;
+            if (!strcmp(field, "id")) scopy(c->id, sizeof c->id, v);
+            else if (!strcmp(field, "name")) scopy(c->name, sizeof c->name, v);
+            else if (!strcmp(field, "base")) scopy(c->base, sizeof c->base, v);
+            else if (!strcmp(field, "key")) scopy(c->key, sizeof c->key, v);
+            else if (!strcmp(field, "models")) scopy(c->models, sizeof c->models, v);
+            else continue;
+            if (idx > AIC.ncustom) AIC.ncustom = (int)idx;
+        } else if (!strncmp(ln, "key.", 4) || !strncmp(ln, "base.", 5) || !strncmp(ln, "models.", 7)) {
+            int kind = ln[0] == 'k' ? 1 : ln[0] == 'b' ? 2 : 3;
+            const char *prov = ln + (kind == 1 ? 4 : kind == 2 ? 5 : 7);
             int at = -1;
             for (int i = 0; i < AIC.n; i++) if (!strcmp(AIC.ovr[i].prov, prov)) at = i;
-            if (at < 0) { at = AIC.n++; scopy(AIC.ovr[at].prov, 64, prov); }
-            if (isk) scopy(AIC.ovr[at].key, 1024, v);
-            else scopy(AIC.ovr[at].base, 512, v);
+            if (at < 0 && AIC.n < MAX_AI_OVR) { at = AIC.n++; scopy(AIC.ovr[at].prov, 64, prov); }
+            if (at < 0) continue;
+            if (kind == 1) scopy(AIC.ovr[at].key, 1024, v);
+            else if (kind == 2) scopy(AIC.ovr[at].base, 512, v);
+            else scopy(AIC.ovr[at].models, sizeof AIC.ovr[at].models, v);
         }
     }
     free(data);
+    if (legacy_custom && AIC.ncustom < 1) AIC.ncustom = 1;
+    /* close gaps, so custom.<n> indexes stay dense for the UI */
+    int w = 0;
+    for (int i = 0; i < AIC.ncustom; i++) {
+        AiCustom *c = &AIC.custom[i];
+        if (!c->base[0] && !c->name[0] && !c->key[0] && !c->models[0]) continue;
+        if (w != i) AIC.custom[w] = *c;
+        w++;
+    }
+    AIC.ncustom = w;
 }
 
 static void ai_conf_save(void) {
@@ -6594,11 +6689,21 @@ static void ai_conf_save(void) {
     if (!f) return;
     chmod(p, 0600);
     fprintf(f, "# %s AI settings (holds API keys: keep private)\n", APP_NAME);
-    fprintf(f, "model=%s\ncustom_name=%s\ncustom_base=%s\ncustom_key=%s\ncustom_models=%s\ninstructions=%s\n",
-            AIC.model, AIC.custom_name, AIC.custom_base, AIC.custom_key, AIC.custom_models, AIC.instructions);
+    fprintf(f, "model=%s\ninstructions=%s\n", AIC.model, AIC.instructions);
+    fprintf(f, "search_type=%s\nsearch_base=%s\nsearch_key=%s\n", AIC.search_type, AIC.search_base, AIC.search_key);
+    /* legacy keys keep older VidTerm versions working with the first provider */
+    fprintf(f, "custom_name=%s\ncustom_base=%s\ncustom_key=%s\ncustom_models=%s\n",
+            AIC.ncustom ? AIC.custom[0].name : "", AIC.ncustom ? AIC.custom[0].base : "",
+            AIC.ncustom ? AIC.custom[0].key : "", AIC.ncustom ? AIC.custom[0].models : "");
+    for (int i = 0; i < AIC.ncustom; i++) {
+        AiCustom *c = &AIC.custom[i];
+        fprintf(f, "custom.%d.id=%s\ncustom.%d.name=%s\ncustom.%d.base=%s\ncustom.%d.key=%s\ncustom.%d.models=%s\n",
+                i + 1, c->id, i + 1, c->name, i + 1, c->base, i + 1, c->key, i + 1, c->models);
+    }
     for (int i = 0; i < AIC.n; i++) {
         if (AIC.ovr[i].key[0]) fprintf(f, "key.%s=%s\n", AIC.ovr[i].prov, AIC.ovr[i].key);
         if (AIC.ovr[i].base[0]) fprintf(f, "base.%s=%s\n", AIC.ovr[i].prov, AIC.ovr[i].base);
+        if (AIC.ovr[i].models[0]) fprintf(f, "models.%s=%s\n", AIC.ovr[i].prov, AIC.ovr[i].models);
     }
     for (int i = 0; i < AIPn; i++) {
         AiProv *pp = &AIP[i];
@@ -6621,6 +6726,7 @@ static AiProv *ai_add_prov(const char *id) {
     scopy(p->id, sizeof p->id, id);
     scopy(p->name, sizeof p->name, id);
     p->supported = 1;
+    p->ci = -1;
     return p;
 }
 
@@ -6634,6 +6740,98 @@ static void ai_add_model(AiProv *p, const char *id, const char *api_id, const ch
     m->tools = tools;
     m->ctx = ctx;
     m->out = out;
+}
+
+static AiProv *ai_find_prov(const char *id) {
+    for (int i = 0; i < AIPn; i++) if (!strcmp(AIP[i].id, id)) return &AIP[i];
+    return NULL;
+}
+
+static int ai_model_exists(const AiProv *p, const char *id) {
+    for (int i = 0; i < p->nm; i++) if (!strcmp(p->m[i].id, id)) return 1;
+    return 0;
+}
+
+/* Does a comma/space separated list already contain this exact token? */
+static int ai_list_has(const char *list, const char *id) {
+    char tmp[2048];
+    scopy(tmp, sizeof tmp, list ? list : "");
+    char *save = NULL;
+    for (char *t = strtok_r(tmp, ", \t\r\n", &save); t; t = strtok_r(NULL, ", \t\r\n", &save))
+        if (!strcmp(t, id)) return 1;
+    return 0;
+}
+
+/* Merge comma/space separated model ids into a provider without duplicates. */
+static int ai_models_merge(AiProv *p, const char *list) {
+    char tmp[4096];
+    scopy(tmp, sizeof tmp, list ? list : "");
+    int added = 0;
+    char *save = NULL;
+    for (char *t = strtok_r(tmp, ", \t\r\n", &save); t; t = strtok_r(NULL, ", \t\r\n", &save)) {
+        if (!*t || ai_model_exists(p, t)) continue;
+        ai_add_model(p, t, t, t, 1, 0, 0);
+        added++;
+    }
+    return added;
+}
+
+/* Append ids that are not already present in `dst`. */
+static void ai_list_add(char *dst, size_t n, const char *ids) {
+    char tmp[2048];
+    scopy(tmp, sizeof tmp, ids ? ids : "");
+    char *save = NULL;
+    for (char *t = strtok_r(tmp, ", \t\r\n", &save); t; t = strtok_r(NULL, ", \t\r\n", &save)) {
+        if (!*t || ai_list_has(dst, t)) continue;
+        size_t l = strlen(dst);
+        snprintf(dst + l, n - l, "%s%s", l ? "," : "", t);
+    }
+}
+
+/* Extract model ids from an OpenAI-compatible /models response, also accepting
+ * Ollama's {"models":[{"name":...}]}. Returns the number of unique ids. */
+static int ai_parse_model_ids(const char *json, char *out, size_t n) {
+    if (!out || !n) return 0;
+    out[0] = 0;
+    JV root;
+    if (!json || !j_load(&root, json)) return 0;
+    const char *keys[] = { "data", "models" };
+    int count = 0;
+    for (int k = 0; k < 2; k++) {
+        JV *arr = j_get(&root, keys[k]);
+        for (int i = 0; arr && arr->t == J_ARR && i < arr->len; i++) {
+            JV *item = &arr->v[i];
+            const char *id = j_str(item, "id", j_str(item, "name", j_str(item, "model", NULL)));
+            if (!id || !*id || ai_list_has(out, id)) continue;
+            size_t l = strlen(out);
+            if (snprintf(out + l, n - l, "%s%s", l ? "," : "", id) >= (int)(n - l)) break;
+            count++;
+        }
+    }
+    j_free(&root);
+    return count;
+}
+
+/* Stable provider id for a custom entry (the first is just "custom"). */
+static void ai_custom_id(int idx, char *out, size_t n) {
+    if (idx >= 0 && idx < AIC.ncustom && AIC.custom[idx].id[0]) { scopy(out, n, AIC.custom[idx].id); return; }
+    for (int k = 1;; k++) {
+        if (k == 1) scopy(out, n, "custom");
+        else snprintf(out, n, "custom%d", k);
+        int used = 0;
+        for (int i = 0; i < AIC.ncustom; i++)
+            if (i != idx && AIC.custom[i].id[0] && !strcmp(AIC.custom[i].id, out)) used = 1;
+        for (int i = 0; i < AIPn; i++)
+            if (!AIP[i].custom && !strcmp(AIP[i].id, out)) used = 1;
+        if (!used) return;
+    }
+}
+
+static void ai_custom_assign_id(int idx) {
+    char id[64];
+    AIC.custom[idx].id[0] = 0;
+    ai_custom_id(idx, id, sizeof id);
+    scopy(AIC.custom[idx].id, sizeof AIC.custom[idx].id, id);
 }
 
 /* One provider object from opencode.json (V1 "provider" or V2 "providers"). */
@@ -6726,6 +6924,7 @@ static void ai_load(void) {
         int o = ai_ovr(p->id);
         if (o >= 0 && AIC.ovr[o].key[0]) { scopy(p->key, sizeof p->key, AIC.ovr[o].key); snprintf(p->key_from, sizeof p->key_from, "VidTerm (ai.conf)"); }
         if (o >= 0 && AIC.ovr[o].base[0]) scopy(p->base, sizeof p->base, AIC.ovr[o].base);
+        if (o >= 0 && AIC.ovr[o].models[0]) ai_models_merge(p, AIC.ovr[o].models);
         if (!p->key[0]) {
             char var[96];
             snprintf(var, sizeof var, "%s_API_KEY", p->id);
@@ -6733,18 +6932,22 @@ static void ai_load(void) {
             if (getenv(var) && *getenv(var)) { scopy(p->key, sizeof p->key, getenv(var)); snprintf(p->key_from, sizeof p->key_from, "env %s", var); }
         }
     }
-    /* the custom provider */
-    if (AIC.custom_base[0]) {
-        AiProv *p = ai_add_prov("custom");
+    /* custom providers from ai.conf (IDs are stable, the first one is "custom") */
+    for (int ci = 0; ci < AIC.ncustom; ci++) {
+        AiCustom *c = &AIC.custom[ci];
+        if (!c->base[0]) continue;
+        char id[64];
+        ai_custom_id(ci, id, sizeof id);
+        AiProv *p = ai_find_prov(id);
+        if (p && !p->custom) { snprintf(id, sizeof id, "custom%d", ci + 1); p = ai_find_prov(id); }
+        if (!p) p = ai_add_prov(id);
         p->custom = 1;
-        scopy(p->name, sizeof p->name, AIC.custom_name[0] ? AIC.custom_name : "Custom");
-        scopy(p->base, sizeof p->base, AIC.custom_base);
-        scopy(p->key, sizeof p->key, AIC.custom_key);
-        if (AIC.custom_key[0]) snprintf(p->key_from, sizeof p->key_from, "VidTerm (ai.conf)");
-        char list[1024];
-        scopy(list, sizeof list, AIC.custom_models);
-        char *save = NULL;
-        for (char *t = strtok_r(list, ", ", &save); t; t = strtok_r(NULL, ", ", &save)) ai_add_model(p, t, t, t, 1, 0, 0);
+        p->ci = ci;
+        scopy(p->name, sizeof p->name, c->name[0] ? c->name : "Custom");
+        scopy(p->base, sizeof p->base, c->base);
+        scopy(p->key, sizeof p->key, c->key);
+        if (c->key[0]) snprintf(p->key_from, sizeof p->key_from, "VidTerm (ai.conf)");
+        ai_models_merge(p, c->models);
     }
     /* apply saved thinking effort per model: think.<provider>/<model>=none|low|medium|high */
     {
@@ -6862,6 +7065,30 @@ static int ai_post(int kind, AiProv *p, const char *body, char *hdr_path, char *
     return 0;
 }
 
+/* GET an OpenAI-compatible endpoint (used for <base>/models). The key again
+ * travels in a private header file, never in argv. */
+static int ai_get(int kind, AiProv *p, const char *suffix, char *hdr_path) {
+    Job *j = &JOBS[kind];
+    if (j->active) return 0;
+    SB h = { 0 };
+    if (p->key[0]) sb_printf(&h, "Authorization: Bearer %s\n", p->key);
+    sb_puts(&h, "Accept: application/json\nUser-Agent: vidterm/" APP_VERSION "\n");
+    hdr_path[0] = 0;
+    if (!write_private_tmp(hdr_path, PATH_MAX, sb_str(&h), h.n)) { sb_free(&h); return 0; }
+    sb_free(&h);
+    char url[640], hdr_arg[PATH_MAX + 2];
+    size_t bl = strlen(p->base);
+    snprintf(url, sizeof url, "%.*s%s", (int)(bl && p->base[bl - 1] == '/' ? bl - 1 : bl), p->base, suffix);
+    snprintf(hdr_arg, sizeof hdr_arg, "@%s", hdr_path);
+    char *argv[] = { "curl", "-sS", "-N", "--connect-timeout", "15", "--max-time", "30",
+                     "-H", hdr_arg, url, NULL };
+    job_reset(j);
+    if (job_spawn(j, argv, NULL, NULL)) return 1;
+    unlink(hdr_path);
+    hdr_path[0] = 0;
+    return 0;
+}
+
 /* ---- agent state ----------------------------------------------------------- */
 enum { AM_USER, AM_AI, AM_TOOL, AM_ERR, AM_INFO };
 typedef struct { int kind, ok; char *text; } AMsg;
@@ -6973,6 +7200,8 @@ static const char *AGENT_SYSTEM =
     "Call get_film_guide when you need the full language reference.\n"
     "- Only render (render_video) or save (save_file) when the user asks; render_video waits for the result.\n"
     "- Use select_lines to show the user what you changed, and notify for short status messages.\n"
+    "- For recent or timed subjects, call search_web before writing, and fetch_url to read a key source page, so the script reflects current facts rather than outdated knowledge. Note where the facts came from.\n"
+    "- When the search provider is GitHub, search_web finds repositories by default; start the query with code:, issues: or users: to search those GitHub APIs instead (a token raises rate limits).\n"
     "- Keep replies short and concrete (a few sentences). `code` and **bold** are displayed; avoid tables.\n";
 
 static void ag_system_path(char *out, size_t n) {
@@ -7043,7 +7272,9 @@ static const char *AGENT_TOOLS =
     "{\"type\":\"function\",\"function\":{\"name\":\"open_file\",\"description\":\"Open a file in the editor (fails on unsaved changes unless discard_changes is true).\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"discard_changes\":{\"type\":\"boolean\"}},\"required\":[\"path\"]}}},"
     "{\"type\":\"function\",\"function\":{\"name\":\"editor_command\",\"description\":\"Toggle an editor view or move between scenes.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\",\"enum\":[\"word wrap\",\"line numbers\",\"syntax colours\",\"show whitespace\",\"scenes panel\",\"timeline\",\"status bar\",\"next scene\",\"previous scene\",\"add scene\",\"next theme\"]}},\"required\":[\"command\"]}}},"
     "{\"type\":\"function\",\"function\":{\"name\":\"set_theme\",\"description\":\"Switch the editor colour theme.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"enum\":[\"Midnight\",\"Daylight\",\"Nebula\",\"Ember\"]}},\"required\":[\"name\"]}}},"
-    "{\"type\":\"function\",\"function\":{\"name\":\"notify\",\"description\":\"Show a short notification toast to the user.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"message\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\",\"enum\":[\"info\",\"ok\",\"warn\",\"error\"]}},\"required\":[\"message\"]}}}"
+    "{\"type\":\"function\",\"function\":{\"name\":\"notify\",\"description\":\"Show a short notification toast to the user.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"message\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\",\"enum\":[\"info\",\"ok\",\"warn\",\"error\"]}},\"required\":[\"message\"]}}},"
+    "{\"type\":\"function\",\"function\":{\"name\":\"search_web\",\"description\":\"Search the web for current information about a topic. Use this for recent, topical or time-sensitive subjects so your script reflects what is happening now, not just your training data. Returns up to max_results titles, URLs and snippets. With the GitHub provider, results are repositories; prefix the query with code:, issues: or users: to use those GitHub search APIs.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"what to search for\"},\"max_results\":{\"type\":\"integer\",\"description\":\"how many results to return (1-20, default 5)\"}},\"required\":[\"query\"]}}},"
+    "{\"type\":\"function\",\"function\":{\"name\":\"fetch_url\",\"description\":\"Fetch a webpage's readable text (and title) from a URL so you can ground a script in details beyond search snippets. HTML is stripped; returns at most max_chars characters.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\",\"description\":\"http(s) URL to fetch\"},\"max_chars\":{\"type\":\"integer\",\"description\":\"max characters of text to return (default 4000)\"}},\"required\":[\"url\"]}}}"
     "]";
 
 /* ---- running vidterminal synchronously (for tools) ------------------------- */
@@ -7070,6 +7301,520 @@ static int run_capture(char *const *args, const char *cwd, const char *stdin_pat
     *out = j.out ? j.out : strdup("");
     *err = j.err ? j.err : strdup("");
     return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+/* ---- web search & fetch (agent tools) ------------------------------------- */
+
+static void url_encode_into(char *out, size_t n, const char *s) {
+    static const char hex[] = "0123456789ABCDEF";
+    size_t o = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p && o + 3 < n; p++) {
+        unsigned char c = *p;
+        if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') out[o++] = (char)c;
+        else { out[o++] = '%'; out[o++] = hex[c >> 4]; out[o++] = hex[c & 15]; }
+    }
+    out[o] = 0;
+}
+
+static const char *ai_search_type(void) {
+    if (AIC.search_type[0]) return AIC.search_type;
+    char b[512];
+    scopy(b, sizeof b, AIC.search_base);
+    for (char *q = b; *q; q++) *q = (char)tolower((unsigned char)*q);
+    if (strstr(b, "brave")) return "brave";
+    if (strstr(b, "serper")) return "serper";
+    if (strstr(b, "tavily")) return "tavily";
+    if (strstr(b, "bing")) return "bing";
+    if (strstr(b, "exa")) return "exa";
+    if (strstr(b, "parallel")) return "parallel";
+    if (strstr(b, "firecrawl")) return "firecrawl";
+    if (strstr(b, "tinyfish")) return "tinyfish";
+    if (strstr(b, "github")) return "github";
+    return "wikipedia";
+}
+
+/* Run any subprocess synchronously and capture its stdout/stderr. */
+static int proc_capture(char *const argv[], char **out, char **err) {
+    *out = *err = NULL;
+    Job j;
+    memset(&j, 0, sizeof j);
+    if (!job_spawn(&j, argv, NULL, NULL)) return -1;
+    double t0 = now_ms();
+    int st = 0;
+    for (;;) {
+        if (!j.eof_o) job_drain(&j, j.fo, 0);
+        if (!j.eof_e) job_drain(&j, j.fe, 1);
+        if (j.eof_o && j.eof_e) { waitpid(j.pid, &st, 0); break; }
+        if (now_ms() - t0 > 40000) { job_kill(&j); waitpid(j.pid, &st, 0); break; }
+        struct pollfd pf[2] = { { j.fo, POLLIN, 0 }, { j.fe, POLLIN, 0 } };
+        poll(pf, 2, 20);
+    }
+    close(j.fo);
+    close(j.fe);
+    *out = j.out ? j.out : strdup("");
+    *err = j.err ? j.err : strdup("");
+    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+static size_t web_entity(const char *p, char *out, size_t *o, size_t n) {
+    /* p points at '&' */
+    if (p[1] == '#') {
+        const char *semi = strchr(p, ';');
+        if (!semi || semi - p > 12) { if (*o + 1 < n) out[(*o)++] = '&'; return 1; }
+        const char *dig = p + 2;
+        int base = 10;
+        if (*dig == 'x' || *dig == 'X') { base = 16; dig++; }
+        int cp = (int)strtol(dig, NULL, base);
+        size_t len = (size_t)(semi - p + 1);
+        if (cp == 160 || cp == 0xA0) { if (*o + 1 < n) out[(*o)++] = ' '; }
+        else if (cp >= 32 && cp < 0x10FFFF) { int k = utf8_encode(cp, out + *o); if (*o + k < n) *o += (size_t)k; }
+        return len;
+    }
+    static const struct { const char *name; const char rep; } named[] = {
+        { "amp;", '&' }, { "lt;", '<' }, { "gt;", '>' },
+        { "quot;", '"' }, { "apos;", '\'' }, { "nbsp;", ' ' },
+    };
+    for (size_t i = 0; i < sizeof named / sizeof named[0]; i++)
+        if (!strncmp(p + 1, named[i].name, strlen(named[i].name))) {
+            if (*o + 1 < n) out[(*o)++] = named[i].rep;
+            return strlen(named[i].name) + 1;
+        }
+    if (*o + 1 < n) out[(*o)++] = '&';
+    return 1;
+}
+
+static void html_to_text(const char *in, char *out, size_t n) {
+    size_t o = 0;
+    int in_tag = 0;
+    const char *skip = NULL;   /* closing tag we are skipping toward (script/style) */
+    const char *p = in;
+    while (*p && o + 2 < n) {
+        if (in_tag) {
+            if (*p == '>') in_tag = 0;
+            p++;
+            continue;
+        }
+        if (skip) {
+            const char *end = strcasestr(p, skip);
+            if (!end) break;
+            p = end;
+            skip = NULL;
+            continue;
+        }
+        if (*p == '<') {
+            if (!strncasecmp(p, "<script", 7)) { skip = "</script"; p += 7; continue; }
+            if (!strncasecmp(p, "<style", 6)) { skip = "</style"; p += 6; continue; }
+            in_tag = 1;
+            p++;
+            continue;
+        }
+        if (*p == '&') { p += web_entity(p, out, &o, n); continue; }
+        if (isspace((unsigned char)*p)) {
+            while (isspace((unsigned char)*p)) p++;
+            if (o && out[o - 1] != ' ') out[o++] = ' ';
+            continue;
+        }
+        out[o++] = *p++;
+    }
+    while (o && out[o - 1] == ' ') o--;
+    out[o] = 0;
+}
+
+static void html_extract_title(const char *in, char *out, size_t n) {
+    out[0] = 0;
+    const char *t = strcasestr(in, "<title");
+    if (!t) return;
+    const char *gt = strchr(t, '>');
+    if (!gt) return;
+    const char *close = strcasestr(gt + 1, "</title");
+    if (!close) return;
+    size_t l = (size_t)(close - (gt + 1));
+    if (l >= n) l = n - 1;
+    char tmp[1024];
+    if (l >= sizeof tmp) l = sizeof tmp - 1;
+    memcpy(tmp, gt + 1, l);
+    tmp[l] = 0;
+    html_to_text(tmp, out, n);
+}
+
+/* GitHub's search API exposes a separate endpoint per resource. A query may
+ * start with a kind prefix ("repos:", "code:", "issues:", "users:"); when it
+ * does not, repository search is used. The prefix is removed before the query
+ * is sent so the API receives just the search terms. */
+static const char *github_search_kind(const char *q, const char **term) {
+    static const struct { const char *prefix, *kind; } map[] = {
+        { "repositories:", "repositories" }, { "repos:", "repositories" }, { "repo:", "repositories" },
+        { "code:", "code" },
+        { "issues:", "issues" }, { "issue:", "issues" }, { "prs:", "issues" }, { "pr:", "issues" },
+        { "users:", "users" }, { "user:", "users" },
+    };
+    *term = q ? q : "";
+    while (isspace((unsigned char)**term)) (*term)++;
+    for (size_t i = 0; i < ARRAY_LEN(map); i++) {
+        size_t l = strlen(map[i].prefix);
+        if (strncasecmp(*term, map[i].prefix, l)) continue;
+        const char *t = *term + l;
+        while (isspace((unsigned char)*t)) t++;
+        if (!*t) break;
+        *term = t;
+        return map[i].kind;
+    }
+    return "repositories";
+}
+
+static int str_ends_with(const char *s, size_t n, const char *suffix) {
+    size_t l = strlen(suffix);
+    return n >= l && !strncasecmp(s + n - l, suffix, l);
+}
+
+/* Build a GitHub search URL. An empty base means the public API; a bare
+ * api.github.com base is expanded to /search/<kind> so the provider works
+ * without asking the user to remember the exact endpoint. */
+static void github_search_url(const char *base, const char *kind, const char *term,
+                              int n, char *out, size_t outn) {
+    static const char *resources[] = { "repositories", "code", "issues", "users" };
+    char endpoint[512];
+    if (!base || !*base) {
+        snprintf(endpoint, sizeof endpoint, "https://api.github.com/search/%s", kind);
+    } else {
+        size_t l = strlen(base);
+        while (l && base[l - 1] == '/') l--;
+        int done = 0;
+        /* A full search URL in the config still follows the query prefix. */
+        for (size_t i = 0; i < ARRAY_LEN(resources); i++) {
+            char suffix[32];
+            snprintf(suffix, sizeof suffix, "/search/%s", resources[i]);
+            if (!str_ends_with(base, l, suffix)) continue;
+            snprintf(endpoint, sizeof endpoint, "%.*s%s", (int)(l - strlen(resources[i])), base, kind);
+            done = 1;
+            break;
+        }
+        if (!done && str_ends_with(base, l, "api.github.com"))
+            snprintf(endpoint, sizeof endpoint, "%.*s/search/%s", (int)l, base, kind);
+        else if (!done && str_ends_with(base, l, "/search"))
+            snprintf(endpoint, sizeof endpoint, "%.*s/%s", (int)l, base, kind);
+        else if (!done)
+            snprintf(endpoint, sizeof endpoint, "%.*s", (int)l, base);
+    }
+    char enc[2000];
+    url_encode_into(enc, sizeof enc, term);
+    const char *extra = "";
+    if (!strcmp(kind, "repositories")) extra = "&sort=stars&order=desc";
+    else if (!strcmp(kind, "issues")) extra = "&sort=updated&order=desc";
+    else if (!strcmp(kind, "users")) extra = "&sort=followers&order=desc";
+    snprintf(out, outn, "%s%sq=%s&per_page=%d%s", endpoint,
+             strchr(endpoint, '?') ? "&" : "?", enc, n, extra);
+}
+
+/* Execute one web request. Returns the curl exit status; *out holds the body. */
+static int web_request(const char *type, const char *base, const char *key,
+                       const char *q, int n, char **out, char **err) {
+    int post = !strcmp(type, "serper") || !strcmp(type, "tavily") ||
+               !strcmp(type, "exa") || !strcmp(type, "parallel") || !strcmp(type, "firecrawl");
+    const char *ep = (base && *base) ? base : "";
+
+    const char *git_term = q, *git_kind = "repositories";
+    if (!strcmp(type, "github")) git_kind = github_search_kind(q, &git_term);
+
+    char htxt[1800];
+    if (!strcmp(type, "github"))
+        snprintf(htxt, sizeof htxt, "Accept: %s\nUser-Agent: vidterm/" APP_VERSION
+                 "\nX-GitHub-Api-Version: 2022-11-28\n",
+                 !strcmp(git_kind, "code") ? "application/vnd.github.text-match+json"
+                                           : "application/vnd.github+json");
+    else
+        snprintf(htxt, sizeof htxt, "Accept: application/json\nUser-Agent: vidterm/" APP_VERSION "\n");
+    if (post)
+        snprintf(htxt + strlen(htxt), sizeof htxt - strlen(htxt), "Content-Type: application/json\n");
+    if (key && *key) {
+        if (!strcmp(type, "brave")) snprintf(htxt + strlen(htxt), sizeof htxt - strlen(htxt), "X-Subscription-Token: %s\n", key);
+        else if (!strcmp(type, "bing")) snprintf(htxt + strlen(htxt), sizeof htxt - strlen(htxt), "Ocp-Apim-Subscription-Key: %s\n", key);
+        else if (!strcmp(type, "serper")) snprintf(htxt + strlen(htxt), sizeof htxt - strlen(htxt), "X-API-KEY: %s\n", key);
+        else if (!strcmp(type, "exa")) snprintf(htxt + strlen(htxt), sizeof htxt - strlen(htxt), "x-api-key: %s\n", key);
+        else if (!strcmp(type, "parallel")) snprintf(htxt + strlen(htxt), sizeof htxt - strlen(htxt), "x-api-key: %s\n", key);
+        else if (!strcmp(type, "firecrawl")) snprintf(htxt + strlen(htxt), sizeof htxt - strlen(htxt), "Authorization: Bearer %s\n", key);
+        else if (!strcmp(type, "tinyfish")) snprintf(htxt + strlen(htxt), sizeof htxt - strlen(htxt), "X-API-Key: %s\n", key);
+        else if (!strcmp(type, "github")) snprintf(htxt + strlen(htxt), sizeof htxt - strlen(htxt), "Authorization: Bearer %s\n", key);
+    }
+
+    char hdr_p[PATH_MAX], body_p[PATH_MAX] = "";
+    if (!write_private_tmp(hdr_p, sizeof hdr_p, htxt, strlen(htxt))) return -1;
+    char hdr_arg[PATH_MAX + 2], body_arg[PATH_MAX + 2];
+    snprintf(hdr_arg, sizeof hdr_arg, "@%s", hdr_p);
+
+    char url[3200], enc[2000];
+    SB body = { 0 };
+    url_encode_into(enc, sizeof enc, q);
+    const char *target = url;
+    if (post) {
+        if (!strcmp(type, "serper")) {
+            sb_printf(&body, "{\"q\":"); sb_json(&body, q);
+            sb_printf(&body, ",\"num\":%d}", n);
+        } else if (!strcmp(type, "tavily")) {
+            sb_printf(&body, "{\"api_key\":"); sb_json(&body, key ? key : "");
+            sb_printf(&body, ",\"query\":"); sb_json(&body, q);
+            sb_printf(&body, ",\"max_results\":%d,\"search_depth\":\"advanced\"}", n);
+        } else if (!strcmp(type, "exa")) {
+            sb_printf(&body, "{\"query\":"); sb_json(&body, q);
+            sb_printf(&body, ",\"numResults\":%d,\"contents\":{\"highlights\":true}}", n);
+        } else if (!strcmp(type, "parallel")) {
+            sb_printf(&body, "{\"objective\":"); sb_json(&body, q);
+            sb_printf(&body, ",\"search_queries\":["); sb_json(&body, q);
+            sb_printf(&body, "]}");
+        } else { /* firecrawl */
+            sb_printf(&body, "{\"query\":"); sb_json(&body, q);
+            sb_printf(&body, ",\"limit\":%d}", n);
+        }
+        if (!write_private_tmp(body_p, sizeof body_p, sb_str(&body), body.n))
+            { unlink(hdr_p); sb_free(&body); return -1; }
+        snprintf(body_arg, sizeof body_arg, "@%s", body_p);
+        target = ep;
+    } else {
+        if (!strcmp(type, "wikipedia"))
+            snprintf(url, sizeof url, "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=%s&format=json&srlimit=%d", enc, n);
+        else if (!strcmp(type, "tinyfish"))
+            snprintf(url, sizeof url, "%s?query=%s&location=US&language=en", ep, enc);
+        else if (!strcmp(type, "github"))
+            github_search_url(ep, git_kind, git_term, n, url, sizeof url);
+        else
+            snprintf(url, sizeof url, "%s%sq=%s&count=%d", ep, strchr(ep, '?') ? "&" : "?", enc, n);
+    }
+
+    char *argv[24];
+    int ac = 0;
+    argv[ac++] = "curl"; argv[ac++] = "-sS"; argv[ac++] = "-L"; argv[ac++] = "-f";
+    argv[ac++] = "--connect-timeout"; argv[ac++] = "10";
+    argv[ac++] = "--max-time"; argv[ac++] = "30";
+    argv[ac++] = "-H"; argv[ac++] = hdr_arg;
+    if (post) { argv[ac++] = "--data-binary"; argv[ac++] = body_arg; }
+    argv[ac++] = (char *)target;
+    argv[ac] = NULL;
+
+    int st = proc_capture(argv, out, err);
+    unlink(hdr_p);
+    if (body_p[0]) unlink(body_p);
+    sb_free(&body);
+    return st;
+}
+
+static void web_add(SB *r, const char *title, const char *url, const char *snip, int *count) {
+    sb_printf(r, "%s{\"title\":", *count ? "," : "");
+    sb_json(r, title && *title ? title : "");
+    sb_puts(r, ",\"url\":");
+    sb_json(r, url ? url : "");
+    sb_puts(r, ",\"snippet\":");
+    sb_json(r, snip ? snip : "");
+    sb_puts(r, "}");
+    (*count)++;
+}
+
+/* Snippet fields are strings on some providers, arrays of excerpts on others. */
+static const char *web_snip(JV *it, const char *key) {
+    JV *v = j_get(it, key);
+    if (!v) return NULL;
+    if (v->t == J_STR) return v->s;
+    if (v->t == J_ARR && v->len && v->v[0].t == J_STR) return v->v[0].s;
+    return NULL;
+}
+
+static int web_parse(const char *type, const char *body, SB *r, int maxn) {
+    JV root;
+    if (!j_load(&root, body)) return 0;
+    int count = 0;
+    int wiki = !strcmp(type, "wikipedia");
+    JV *arr = NULL;
+    const char *tt = "title", *tu = "url", *ts = "snippet";
+    if (!strcmp(type, "brave")) {
+        arr = j_get(j_get(&root, "web"), "results");
+        tt = "title"; tu = "url"; ts = "description";
+    } else if (!strcmp(type, "bing")) {
+        arr = j_get(j_get(&root, "webPages"), "value");
+        tt = "name"; tu = "url"; ts = "snippet";
+    } else if (!strcmp(type, "serper")) {
+        arr = j_get(&root, "organic"); tu = "link";
+    } else if (!strcmp(type, "tavily")) {
+        arr = j_get(&root, "results"); ts = "content";
+    } else if (!strcmp(type, "exa") || !strcmp(type, "parallel")) {
+        arr = j_get(&root, "results");
+        if (!strcmp(type, "parallel")) ts = "excerpts";
+    } else if (!strcmp(type, "firecrawl")) {
+        arr = j_get(&root, "data"); ts = "description";
+    } else if (!strcmp(type, "tinyfish")) {
+        arr = j_get(&root, "results"); ts = "snippet";
+    } else if (!strcmp(type, "github")) {
+        arr = j_get(&root, "items"); tt = "full_name"; tu = "html_url"; ts = "description";
+    } else if (wiki) {
+        arr = j_get(j_get(&root, "query"), "search");
+    }
+    if (arr && arr->t == J_ARR) {
+        char snbuf[2000], urlbuf[256], tbuf[512];
+        for (int i = 0; i < arr->len && count < maxn; i++) {
+            JV *it = &arr->v[i];
+            if (it->t != J_OBJ) continue;
+            const char *t = j_str(it, tt, NULL);
+            const char *ul = wiki ? NULL : j_str(it, tu, NULL);
+            const char *snraw;
+            char meta[120];
+            meta[0] = 0;
+            if (!strcmp(type, "exa")) {
+                snraw = web_snip(it, "highlights");
+                if (!snraw || !*snraw) snraw = j_str(it, "summary", NULL);
+                if (!snraw || !*snraw) snraw = j_str(it, "text", NULL);
+            } else if (!strcmp(type, "github")) {
+                JV *repo = j_get(it, "repository");
+                const char *full = j_str(it, "full_name", NULL);
+                if (!full) full = j_str(repo, "full_name", NULL);
+                const char *login = j_str(it, "login", NULL);
+                const char *issue = j_str(it, "title", NULL);
+                const char *path = j_str(it, "path", NULL);
+                if (login && !issue && !path) {
+                    /* user or organisation */
+                    t = login;
+                    snraw = j_str(it, "bio", NULL);
+                    const char *ty = j_str(it, "type", NULL);
+                    double followers = j_num(it, "followers", 0);
+                    if (ty && *ty) scopy(meta, sizeof meta, ty);
+                    if (followers > 0)
+                        snprintf(meta + strlen(meta), sizeof meta - strlen(meta),
+                                 "%s%.0f followers", meta[0] ? " · " : "", followers);
+                } else if (issue) {
+                    /* issue or pull request */
+                    t = issue;
+                    snraw = j_str(it, "body", NULL);
+                    if (!full) {
+                        const char *rurl = j_str(it, "repository_url", NULL);
+                        const char *p = rurl ? strstr(rurl, "/repos/") : NULL;
+                        if (p) full = p + 7;
+                    }
+                    double number = j_num(it, "number", 0);
+                    const char *state = j_str(it, "state", NULL);
+                    if (full && *full) snprintf(meta, sizeof meta, "%s", full);
+                    if (number > 0)
+                        snprintf(meta + strlen(meta), sizeof meta - strlen(meta), "%s#%.0f",
+                                 meta[0] ? " " : "", number);
+                    if (state && *state)
+                        snprintf(meta + strlen(meta), sizeof meta - strlen(meta), "%s%s",
+                                 meta[0] ? " · " : "", state);
+                } else if (path) {
+                    /* file found by code search */
+                    snprintf(tbuf, sizeof tbuf, "%s%s%s", full && *full ? full : "",
+                             full && *full && *path ? "/" : "", path);
+                    t = tbuf;
+                    JV *tm = j_get(it, "text_matches");
+                    snraw = tm && tm->t == J_ARR && tm->len
+                                ? j_str(&tm->v[0], "fragment", NULL) : NULL;
+                    if (full && *full) snprintf(meta, sizeof meta, "%s", full);
+                } else {
+                    /* repository */
+                    t = full;
+                    snraw = j_str(it, "description", NULL);
+                    double stars = j_num(it, "stargazers_count", 0);
+                    const char *lang = j_str(it, "language", NULL);
+                    if (stars > 0 || (lang && *lang)) {
+                        if (lang && *lang) snprintf(meta, sizeof meta, "%s", lang);
+                        if (stars > 0)
+                            snprintf(meta + strlen(meta), sizeof meta - strlen(meta), "%s⭐ %.0f",
+                                     meta[0] ? " · " : "", stars);
+                    }
+                }
+            } else {
+                snraw = web_snip(it, ts);
+            }
+            snbuf[0] = 0;
+            if (snraw && *snraw) { html_to_text(snraw, snbuf, sizeof snbuf); if (!snbuf[0]) scopy(snbuf, sizeof snbuf, snraw); }
+            /* issue bodies and long descriptions can dwarf the useful fields */
+            if (!strcmp(type, "github") && strlen(snbuf) > 600) {
+                size_t cut = 600;
+                while (cut && ((unsigned char)snbuf[cut] & 0xC0) == 0x80) cut--;
+                snbuf[cut] = 0;
+                strcat(snbuf, "…");
+            }
+            const char *sn = snraw && snbuf[0] ? snbuf : snraw;
+            if (meta[0]) {
+                size_t l = strlen(snbuf);
+                snprintf(snbuf + l, sizeof snbuf - l, "%s%s", l ? " · " : "", meta);
+                sn = snbuf;
+            }
+            if (wiki && t && *t) {
+                double pid = j_num(it, "pageid", 0);
+                if (pid > 0) snprintf(urlbuf, sizeof urlbuf, "https://en.wikipedia.org/?curid=%.0f", pid);
+                ul = urlbuf[0] ? urlbuf : NULL;
+            }
+            if ((!t || !*t) && (!ul || !*ul) && (!sn || !*sn)) continue;
+            web_add(r, t, ul, sn, &count);
+        }
+    }
+    j_free(&root);
+    return count;
+}
+
+static void tool_search_web(SB *r, JV *a) {
+    const char *q = j_str(a, "query", "");
+    int n = iclamp((int)j_num(a, "max_results", 5), 1, 20);
+    if (!*q) { sb_puts(r, "{\"ok\":false,\"error\":\"query is required\"}"); return; }
+    const char *type = ai_search_type();
+    int has_default = !strcmp(type, "wikipedia") || !strcmp(type, "github");
+    if (!has_default && !AIC.search_base[0]) {
+        sb_puts(r, "{\"ok\":false,\"error\":\"no search API base URL configured · pick a provider and URL in AI → Web search & fetch… (or leave it on auto)\"}");
+        return;
+    }
+    char *out = NULL, *err = NULL;
+    int st = web_request(type, AIC.search_base, AIC.search_key, q, n, &out, &err);
+    if (st != 0 || !out[0]) {
+        char why[1200];
+        scopy(why, sizeof why, err && *err ? err : "web search failed");
+        if (!strcmp(type, "github") && !AIC.search_key[0] &&
+            (strstr(why, "401") || strstr(why, "403") || strstr(why, "429"))) {
+            const char *term;
+            const char *kind = github_search_kind(q, &term);
+            const char *hint = !strcmp(kind, "code")
+                ? " · GitHub code search requires a token (AI → Web search & fetch…)"
+                : " · add a GitHub token in AI → Web search & fetch… to raise rate limits";
+            snprintf(why + strlen(why), sizeof why - strlen(why), "%s", hint);
+        }
+        sb_printf(r, "{\"ok\":false,\"error\":"); sb_json(r, why);
+        sb_puts(r, "}"); free(out); free(err); return;
+    }
+    SB items = { 0 };
+    int count = web_parse(type, out, &items, n);
+    free(out); free(err);
+    sb_puts(r, "{\"ok\":true,\"query\":"); sb_json(r, q);
+    sb_printf(r, ",\"provider\":\"%s\",\"results\":[", type);
+    sb_puts(r, sb_str(&items));
+    sb_printf(r, "],\"count\":%d}", count);
+    sb_free(&items);
+}
+
+static void tool_fetch_url(SB *r, JV *a) {
+    const char *u = j_str(a, "url", "");
+    long cap = (long)j_num(a, "max_chars", 4000);
+    if (!u || !*u || (strncmp(u, "http://", 7) && strncmp(u, "https://", 8)))
+        { sb_puts(r, "{\"ok\":false,\"error\":\"url must start with http:// or https://\"}"); return; }
+    static const char htxt[] = "Accept: text/html,application/xhtml+xml,*/*\nUser-Agent: Mozilla/5.0 (compatible; vidterm/1.0)\n";
+    char hdr_p[PATH_MAX];
+    if (!write_private_tmp(hdr_p, sizeof hdr_p, htxt, sizeof htxt - 1))
+        { sb_puts(r, "{\"ok\":false,\"error\":\"cannot write temporary headers\"}"); return; }
+    char hdr_arg[PATH_MAX + 2];
+    snprintf(hdr_arg, sizeof hdr_arg, "@%s", hdr_p);
+    char *argv[] = { "curl", "-sS", "-L", "-f", "--connect-timeout", "10", "--max-time", "40",
+                     "-H", hdr_arg, (char *)u, NULL };
+    char *out = NULL, *err = NULL;
+    int st = proc_capture(argv, &out, &err);
+    unlink(hdr_p);
+    if (st != 0 || !out[0]) {
+        sb_printf(r, "{\"ok\":false,\"error\":"); sb_json(r, err && *err ? err : "could not fetch URL");
+        sb_puts(r, "}"); free(out); free(err); return;
+    }
+    char title[1024], textual[20000];
+    html_extract_title(out, title, sizeof title);
+    html_to_text(out, textual, sizeof textual);
+    free(out); free(err);
+    if (cap < 1) cap = 1;
+    if ((long)strlen(textual) > cap) textual[cap] = 0;
+    sb_puts(r, "{\"ok\":true,\"url\":"); sb_json(r, u);
+    sb_puts(r, ",\"title\":"); sb_json(r, title);
+    sb_puts(r, ",\"text\":"); sb_json(r, textual);
+    sb_puts(r, "}");
 }
 
 /* ---- tool implementations ---------------------------------------------------- */
@@ -7435,6 +8180,22 @@ static char *agent_tool(const char *name, const char *args_json, const char *cal
         toast(kind, "Agent\n%s", j_str(&a, "message", ""));
         sb_puts(&r, "{\"ok\":true}");
         snprintf(summary, sn, "notified you");
+    } else if (!strcmp(name, "search_web")) {
+        const char *q = j_str(&a, "query", "");
+        tool_search_web(&r, &a);
+        int ok = !strstr(sb_str(&r), "\"ok\":false");
+        if (ok) snprintf(summary, sn, "searched the web for \"%.60s\"", q);
+    } else if (!strcmp(name, "fetch_url")) {
+        const char *u = j_str(&a, "url", "");
+        tool_fetch_url(&r, &a);
+        int ok = !strstr(sb_str(&r), "\"ok\":false");
+        if (ok) {
+            const char *host = u;
+            if (!strncmp(host, "https://", 8)) host += 8;
+            else if (!strncmp(host, "http://", 7)) host += 7;
+            const char *slash = strchr(host, '/');
+            snprintf(summary, sn, "fetched %.*s", slash ? (int)(slash - host) : 200, host);
+        }
     } else {
         snprintf(err, sizeof err, "unknown function %s", name);
     }
@@ -7837,6 +8598,81 @@ static void ai_test(AiProv *p, AiModel *m) {
     sb_free(&b);
 }
 
+/* ---- model discovery ------------------------------------------------------- */
+/* GET <base>/models and merge the advertised ids into the provider. Results
+ * are remembered in ai.conf, so a later launch sees them without a request.
+ * Only providers that are explicitly configured (opencode.json or a custom
+ * entry) are ever contacted; nothing is discovered from a built-in list. */
+static char ai_detect_hdr[PATH_MAX], ai_detect_id[96];
+
+/* Remember detected ids: custom providers store them on their entry; other
+ * providers use one models.<provider> override. */
+static void ai_detect_save(AiProv *p, const char *ids) {
+    if (!p || !ids || !*ids) return;
+    if (p->custom && p->ci >= 0 && p->ci < AIC.ncustom) {
+        ai_list_add(AIC.custom[p->ci].models, sizeof AIC.custom[p->ci].models, ids);
+    } else {
+        int o = ai_ovr(p->id);
+        if (o < 0 && AIC.n < MAX_AI_OVR) {
+            o = AIC.n++;
+            memset(&AIC.ovr[o], 0, sizeof AIC.ovr[o]);
+            scopy(AIC.ovr[o].prov, 64, p->id);
+        }
+        if (o >= 0) ai_list_add(AIC.ovr[o].models, sizeof AIC.ovr[o].models, ids);
+    }
+    ai_conf_save();
+}
+
+static void on_ai_detect(Job *j) {
+    unlink(ai_detect_hdr);
+    ai_detect_hdr[0] = 0;
+    char ids[4096];
+    int found = (j->out && *j->out) ? ai_parse_model_ids(j->out, ids, sizeof ids) : 0;
+    if (!found) {
+        char res[400];
+        const char *src = j->err && *j->err ? j->err : j->out && *j->out ? j->out : "no response";
+        snprintf(res, sizeof res, "%.300s", src);
+        res[strcspn(res, "\r\n")] = 0;
+        msg(MSG_ERR, "Model detection failed for %s: %s", ai_detect_id, res);
+        toast(MSG_ERR, "Model detection failed\n%s: %s", ai_detect_id, res);
+        if (AG.open) { char b[600]; snprintf(b, sizeof b, "Model detection failed: %.400s", res); ag_add(AM_ERR, b); }
+        bell();
+        return;
+    }
+    AiProv *p = ai_find_prov(ai_detect_id);
+    if (!p) { ai_load(); p = ai_find_prov(ai_detect_id); }
+    int added = p ? ai_models_merge(p, ids) : 0;
+    if (p) ai_detect_save(p, ids);
+    if (p && p->nm && (AI_SEL_P < 0 || !ai_model())) {
+        AI_SEL_P = (int)(p - AIP);
+        AI_SEL_M = 0;
+        snprintf(AIC.model, sizeof AIC.model, "%s/%s", p->id, p->m[0].id);
+        ai_conf_save();
+    }
+    msg(MSG_OK, "%s: %d model%s found, %d new", p ? p->name : ai_detect_id, found, found == 1 ? "" : "s", added);
+    toast(MSG_OK, "Models detected\n%s · %d available · %d new", p ? p->name : ai_detect_id, found, added);
+    if (AG.open) {
+        char b[300];
+        snprintf(b, sizeof b, "%s: detected %d model%s (%d new)", p ? p->name : ai_detect_id, found, found == 1 ? "" : "s", added);
+        ag_add(AM_INFO, b);
+    }
+    g_redraw = 1;
+}
+
+static void ai_detect_models(AiProv *p) {
+    if (!p) { msg(MSG_ERR, "Pick a provider first (AI → Providers…)"); bell(); return; }
+    if (!p->supported) { msg(MSG_WARN, "%s uses an API VidTerm cannot query", p->name); bell(); return; }
+    if (!p->base[0]) { msg(MSG_WARN, "%s has no base URL (AI → Providers…)", p->name); bell(); return; }
+    if (JOBS[JOB_AIDETECT].active) { msg(MSG_WARN, "Model detection is already running"); return; }
+    scopy(ai_detect_id, sizeof ai_detect_id, p->id);
+    ai_detect_hdr[0] = 0;
+    JOBS[JOB_AIDETECT].on_done = on_ai_detect;
+    JOBS[JOB_AIDETECT].on_line = NULL;
+    JOBS[JOB_AIDETECT].on_out_line = NULL;
+    if (ai_get(JOB_AIDETECT, p, "/models", ai_detect_hdr)) msg(MSG_BUSY, "Detecting models from %s…", p->name);
+    else { msg(MSG_ERR, "Could not start curl"); bell(); }
+}
+
 /* ---- agent diagnosis ------------------------------------------------------- */
 /* The diagnostic is a normal AI-menu command, not a second menu or panel. */
 static SB agent_diag_report;
@@ -7985,7 +8821,7 @@ static void ai_model_picker(void) {
     }
     if (!pk.n) {
         msg(MSG_WARN, "No providers found · add one in AI → Custom provider…");
-        toast(MSG_WARN, "No AI providers found\nAI → Custom provider… adds one");
+        toast(MSG_WARN, "No AI providers found\nAI → Custom provider… adds one and detects its models");
         picker_free(&pk);
         return;
     }
@@ -8028,77 +8864,207 @@ static void ai_provider_dialog(AiProv *p) {
     scopy(id, sizeof id, p->id);
     ai_load();
     for (int i = 0; i < AIPn; i++)
-        if (!strcmp(AIP[i].id, id) && AIP[i].nm) ai_test(&AIP[i], AI_SEL_P == i && ai_model() ? ai_model() : &AIP[i].m[0]);
-}
-
-static void ai_custom_dialog(void) {
-    FormField ff[4];
-    memset(ff, 0, sizeof ff);
-    ff[0] = (FormField){ .label = "Name", .kind = FK_TEXT, .width = 52, .hint = "shown in the model list" };
-    scopy(ff[0].value, PATH_MAX, AIC.custom_name[0] ? AIC.custom_name : "Custom");
-    ff[1] = (FormField){ .label = "Base URL", .kind = FK_REGEX, .regex = "^https?://", .hint = "e.g. http://127.0.0.1:11434/v1 (Ollama) or https://openrouter.ai/api/v1" };
-    scopy(ff[1].value, PATH_MAX, AIC.custom_base[0] ? AIC.custom_base : "http://127.0.0.1:11434/v1");
-    ff[2] = (FormField){ .label = "API key", .kind = FK_TEXT, .optional = 1, .secret = 1, .hint = "optional for local servers" };
-    scopy(ff[2].value, PATH_MAX, AIC.custom_key);
-    ff[3] = (FormField){ .label = "Models", .kind = FK_TEXT, .hint = "model ids separated by commas" };
-    scopy(ff[3].value, PATH_MAX, AIC.custom_models);
-    if (!form_dialog("Custom provider", "Any OpenAI-compatible chat-completions endpoint.", ff, 4, "Save & test")) return;
-    scopy(AIC.custom_name, sizeof AIC.custom_name, ff[0].value);
-    scopy(AIC.custom_base, sizeof AIC.custom_base, ff[1].value);
-    scopy(AIC.custom_key, sizeof AIC.custom_key, ff[2].value);
-    scopy(AIC.custom_models, sizeof AIC.custom_models, ff[3].value);
-    ai_conf_save();
-    ai_load();
-    for (int i = 0; i < AIPn; i++)
-        if (AIP[i].custom && AIP[i].nm) {
-            if (AI_SEL_P < 0 || !ai_model()) { AI_SEL_P = i; AI_SEL_M = 0; }
-            ai_test(&AIP[i], &AIP[i].m[0]);
+        if (!strcmp(AIP[i].id, id)) {
+            if (AIP[i].nm) ai_test(&AIP[i], AI_SEL_P == i && ai_model() ? ai_model() : &AIP[i].m[0]);
+            else ai_detect_models(&AIP[i]);
         }
 }
 
-static void ai_providers_picker(void) {
+static void ai_custom_remove(int idx) {
+    if (idx < 0 || idx >= AIC.ncustom) return;
+    char name[128];
+    scopy(name, sizeof name, AIC.custom[idx].name[0] ? AIC.custom[idx].name : "custom provider");
+    memmove(&AIC.custom[idx], &AIC.custom[idx + 1], sizeof(AiCustom) * (size_t)(AIC.ncustom - idx - 1));
+    AIC.ncustom--;
+    memset(&AIC.custom[AIC.ncustom], 0, sizeof AIC.custom[AIC.ncustom]);
+    ai_conf_save();
+    ai_load();
+    msg(MSG_OK, "Removed %s", name);
+}
+
+static void ai_custom_dialog(int idx) {
+    int isnew = idx < 0 || idx >= AIC.ncustom;
+    if (isnew && AIC.ncustom >= MAX_AI_CUSTOM) {
+        msg(MSG_WARN, "At most %d custom providers · remove one first", MAX_AI_CUSTOM);
+        bell();
+        return;
+    }
+    const AiCustom *c = isnew ? NULL : &AIC.custom[idx];
+    FormField ff[4];
+    memset(ff, 0, sizeof ff);
+    ff[0] = (FormField){ .label = "Name", .kind = FK_TEXT, .width = 52, .hint = "shown in the model list" };
+    scopy(ff[0].value, PATH_MAX, c && c->name[0] ? c->name : "Custom");
+    ff[1] = (FormField){ .label = "Base URL", .kind = FK_REGEX, .regex = "^https?://", .hint = "e.g. http://127.0.0.1:11434/v1 (Ollama) or https://openrouter.ai/api/v1" };
+    scopy(ff[1].value, PATH_MAX, c && c->base[0] ? c->base : "http://127.0.0.1:11434/v1");
+    ff[2] = (FormField){ .label = "API key", .kind = FK_TEXT, .optional = 1, .secret = 1, .hint = "optional for local servers" };
+    scopy(ff[2].value, PATH_MAX, c ? c->key : "");
+    ff[3] = (FormField){ .label = "Models", .kind = FK_TEXT, .optional = 1,
+                         .hint = "comma separated · leave empty to detect from /models" };
+    scopy(ff[3].value, PATH_MAX, c ? c->models : "");
+    if (!form_dialog(isnew ? "Add custom provider" : "Custom provider",
+                     "Any OpenAI-compatible chat-completions endpoint. Leave Models empty to detect them.",
+                     ff, 4, isnew ? "Add & connect" : "Save & connect"))
+        return;
+    if (isnew) {
+        idx = AIC.ncustom++;
+        memset(&AIC.custom[idx], 0, sizeof AIC.custom[idx]);
+    }
+    AiCustom *d = &AIC.custom[idx];
+    scopy(d->name, sizeof d->name, ff[0].value);
+    scopy(d->base, sizeof d->base, ff[1].value);
+    scopy(d->key, sizeof d->key, ff[2].value);
+    scopy(d->models, sizeof d->models, ff[3].value);
+    if (!d->id[0]) ai_custom_assign_id(idx);
+    char id[64];
+    ai_custom_id(idx, id, sizeof id);
+    int has_models = ff[3].value[0] != 0;
+    ai_conf_save();
+    ai_load();
+    AiProv *p = ai_find_prov(id);
+    if (!p) { msg(MSG_ERR, "Custom provider was not saved"); bell(); return; }
+    if (AI_SEL_P < 0 || !ai_model()) {
+        for (int i = 0; i < AIPn; i++)
+            if (!strcmp(AIP[i].id, id)) { AI_SEL_P = i; AI_SEL_M = AIP[i].nm ? 0 : -1; break; }
+        if (ai_model()) { snprintf(AIC.model, sizeof AIC.model, "%s/%s", id, ai_model()->id); ai_conf_save(); }
+    }
+    if (has_models && p->nm) ai_test(p, &p->m[0]);
+    else ai_detect_models(p);
+}
+
+/* Where search requests actually go, including keyless defaults. */
+static const char *web_search_endpoint(void) {
+    if (AIC.search_base[0]) return AIC.search_base;
+    return !strcmp(ai_search_type(), "github")
+               ? "https://api.github.com/search/repositories (default)" : "Wikipedia fallback";
+}
+
+/* Configure the agent's web search & fetch tools (search_web, fetch_url). */
+static void ai_search_dialog(void) {
+    static const char *types[] = { "auto", "brave", "bing", "serper", "tavily",
+                                   "exa", "parallel", "firecrawl", "tinyfish", "github", NULL };
+    FormField ff[3];
+    memset(ff, 0, sizeof ff);
+    ff[0] = (FormField){ .label = "Provider", .kind = FK_ENUM, .choices = types,
+                         .hint = "←/→ choose · auto detects from the base URL" };
+    scopy(ff[0].value, sizeof ff[0].value, AIC.search_type[0] ? AIC.search_type : "auto");
+    ff[1] = (FormField){ .label = "Search API base URL", .kind = FK_TEXT, .optional = 1, .width = 52,
+                         .hint = "empty = free Wikipedia fallback (works with no key)" };
+    if (!strcmp(ai_search_type(), "github"))
+        ff[1].hint = "empty = api.github.com/search/repositories (keyless)";
+    scopy(ff[1].value, PATH_MAX, AIC.search_base);
+    ff[2] = (FormField){ .label = "API key", .kind = FK_TEXT, .optional = 1, .secret = 1,
+                         .hint = "leave empty to use the keyless fallback" };
+    if (!strcmp(ai_search_type(), "github"))
+        ff[2].hint = "optional GitHub token; needed for code: search, raises limits";
+    scopy(ff[2].value, PATH_MAX, AIC.search_key);
+    char intro[640];
+    snprintf(intro, sizeof intro, "Web search for the agent (tools: search_web, fetch_url). Current provider: %s · "
+             "endpoint %s · key %s.",
+             AIC.search_type[0] ? AIC.search_type : "auto", web_search_endpoint(),
+             AIC.search_key[0] ? "set" : "none");
+    if (!form_dialog("Web search & fetch", intro, ff, 3, "Save")) return;
+    scopy(AIC.search_type, sizeof AIC.search_type, !strcmp(ff[0].value, "auto") ? "" : ff[0].value);
+    scopy(AIC.search_base, sizeof AIC.search_base, ff[1].value);
+    scopy(AIC.search_key, sizeof AIC.search_key, ff[2].value);
+    ai_conf_save();
+    msg(MSG_OK, "Web search: %s · %s", ai_search_type(), web_search_endpoint());
+}
+
+static int ai_providers_key(Picker *pk, Ev *ev) {
+    if (!(ev->type == EV_CHAR && (ev->ch == 'd' || ev->ch == 'D') && pk->filter.n == 0)) return 0;
+    ITEM *it = pk->menu ? current_item(pk->menu) : NULL;
+    PickItem *pi = it ? item_userptr(it) : NULL;
+    if (!pi || pi->kind != 1 || pi->idx < 0) {
+        snprintf(pk->detail, sizeof pk->detail, "Only custom providers can be removed");
+        return 1;
+    }
+    ai_custom_remove(pi->idx);
+    pk->chosen = -2;
+    return 3;
+}
+
+static void ai_detect_picker(void) {
     ai_load();
     Picker pk;
     memset(&pk, 0, sizeof pk);
-    pk.title = "AI providers & API keys";
+    pk.title = "Detect models";
     pk.start_sel = -1;
-    pk.footer = " Enter edit the key / URL, then it is tested · keys are never shown in full ";
-    pick_header(&pk, ai_src[0] ? "FROM OPENCODE.JSON" : "NO OPENCODE.JSON FOUND");
+    pk.footer = " Enter query the provider's /models endpoint · Esc close ";
+    pick_header(&pk, "OPENAI-COMPATIBLE PROVIDERS");
+    int n = 0;
     for (int i = 0; i < AIPn; i++) {
-        if (AIP[i].custom) continue;
-        char label[200], desc[512], km[64];
+        if (!AIP[i].supported || !AIP[i].base[0]) continue;
+        char label[200], desc[560], km[64];
         key_mask(AIP[i].key, km, sizeof km);
-        snprintf(label, sizeof label, "%s%s · %d models", AIP[i].name, AIP[i].supported ? "" : " (unsupported API)", AIP[i].nm);
-        snprintf(desc, sizeof desc, "%.200s · key %s%s%.150s", AIP[i].base[0] ? AIP[i].base : "no URL", km,
-                 AIP[i].key_from[0] ? " from " : "", AIP[i].key_from);
+        snprintf(label, sizeof label, "%.90s (%.50s) · %d models", AIP[i].name, AIP[i].id, AIP[i].nm);
+        snprintf(desc, sizeof desc, "%.400s · key %s", AIP[i].base, km);
         pick_add(&pk, label, desc, AIP[i].id, 0, i);
+        n++;
     }
-    pick_header(&pk, "CUSTOM");
-    int ci = -1;
-    for (int i = 0; i < AIPn; i++) if (AIP[i].custom) ci = i;
-    if (ci >= 0) {
-        char label[200], desc[400], km[64];
-        key_mask(AIP[ci].key, km, sizeof km);
-        snprintf(label, sizeof label, "%s · %d models", AIP[ci].name, AIP[ci].nm);
-        snprintf(desc, sizeof desc, "%.300s · key %s", AIP[ci].base, km);
-        pick_add(&pk, label, desc, "custom", 1, ci);
-    } else {
-        pick_add(&pk, "Add a custom provider…", "any OpenAI-compatible endpoint", "custom", 1, -1);
+    if (!n) {
+        msg(MSG_WARN, "No usable provider · configure one in AI → Providers");
+        picker_free(&pk);
+        return;
     }
-    pick_header(&pk, "TEST");
-    char cur[300];
-    snprintf(cur, sizeof cur, "Test the agent model (%s/%s)", ai_prov() ? ai_prov()->id : "-", ai_model() ? ai_model()->id : "-");
-    pick_add(&pk, cur, "sends \"Reply with exactly: OK\"", "test", 2, 0);
     int i = picker_run(&pk, 110, 24);
     if (i >= 0) {
         PickItem it = pk.items[i];
         picker_free(&pk);
-        if (it.kind == 0) ai_provider_dialog(&AIP[it.idx]);
-        else if (it.kind == 1) ai_custom_dialog();
-        else ai_test(ai_prov(), ai_model());
+        ai_detect_models(&AIP[it.idx]);
         return;
     }
     picker_free(&pk);
+}
+
+static void ai_providers_picker(void) {
+    for (;;) {
+        ai_load();
+        Picker pk;
+        memset(&pk, 0, sizeof pk);
+        pk.title = "AI providers & API keys";
+        pk.start_sel = -1;
+        pk.on_key = ai_providers_key;
+        pk.footer = " Enter edit · d remove a custom provider · keys are never shown in full ";
+        pick_header(&pk, ai_src[0] ? "FROM OPENCODE.JSON" : "NO OPENCODE.JSON FOUND");
+        for (int i = 0; i < AIPn; i++) {
+            if (AIP[i].custom) continue;
+            char label[200], desc[512], km[64];
+            key_mask(AIP[i].key, km, sizeof km);
+            snprintf(label, sizeof label, "%s%s · %d models", AIP[i].name, AIP[i].supported ? "" : " (unsupported API)", AIP[i].nm);
+            snprintf(desc, sizeof desc, "%.200s · key %s%s%.150s", AIP[i].base[0] ? AIP[i].base : "no URL", km,
+                     AIP[i].key_from[0] ? " from " : "", AIP[i].key_from);
+            pick_add(&pk, label, desc, AIP[i].id, 0, i);
+        }
+        pick_header(&pk, "CUSTOM PROVIDERS");
+        for (int ci = 0; ci < AIC.ncustom; ci++) {
+            AiCustom *c = &AIC.custom[ci];
+            char id[64], label[200], desc[560], km[64];
+            ai_custom_id(ci, id, sizeof id);
+            AiProv *cp = ai_find_prov(id);
+            key_mask(c->key, km, sizeof km);
+            snprintf(label, sizeof label, "%s (%s) · %d models", c->name[0] ? c->name : "Custom", id, cp ? cp->nm : 0);
+            snprintf(desc, sizeof desc, "%.400s · key %s", c->base[0] ? c->base : "no URL", km);
+            pick_add(&pk, label, desc, id, 1, ci);
+        }
+        if (AIC.ncustom < MAX_AI_CUSTOM)
+            pick_add(&pk, "Add a custom provider…", "another OpenAI-compatible endpoint, with its own key", "add", 1, -1);
+        pick_header(&pk, "MODELS");
+        pick_add(&pk, "Detect models…", "GET <base>/models from a configured provider", "detect", 3, 0);
+        pick_header(&pk, "TEST");
+        char cur[300];
+        snprintf(cur, sizeof cur, "Test the agent model (%s/%s)", ai_prov() ? ai_prov()->id : "-", ai_model() ? ai_model()->id : "-");
+        pick_add(&pk, cur, "sends \"Reply with exactly: OK\"", "test", 2, 0);
+        int i = picker_run(&pk, 110, 26);
+        if (i == -2) { picker_free(&pk); continue; }
+        if (i < 0) { picker_free(&pk); return; }
+        PickItem it = pk.items[i];
+        picker_free(&pk);
+        if (it.kind == 0) ai_provider_dialog(&AIP[it.idx]);
+        else if (it.kind == 1) ai_custom_dialog(it.idx);
+        else if (it.kind == 3) ai_detect_picker();
+        else ai_test(ai_prov(), ai_model());
+        return;
+    }
 }
 
 static void ai_instructions_dialog(void) {
@@ -8517,6 +9483,7 @@ static int agent_mouse(Ev *ev) {
     }
     int y = ev->m.y, x = ev->m.x;
     wmouse_trafo(AG.pop->win, &y, &x, FALSE);
+    g_hold = 0;   /* the agent owns the event; clear any editor press-hold */
     if (ev->m.bstate & MEV_WHEEL_UP) { AG.scroll += 3; return 1; }
     if (ev->m.bstate & MEV_WHEEL_DOWN) { AG.scroll = imax(0, AG.scroll - 3); return 1; }
     if (!(ev->m.bstate & BUTTON1_PRESSED)) return 1;
@@ -8535,9 +9502,12 @@ static int agent_mouse(Ev *ev) {
 static void agent_shutdown(void) {
     if (JOBS[JOB_AI].active) { JOBS[JOB_AI].on_done = NULL; job_kill(&JOBS[JOB_AI]); waitpid(JOBS[JOB_AI].pid, NULL, 0); }
     if (JOBS[JOB_AITEST].active) { JOBS[JOB_AITEST].on_done = NULL; job_kill(&JOBS[JOB_AITEST]); waitpid(JOBS[JOB_AITEST].pid, NULL, 0); }
+    if (JOBS[JOB_AIDETECT].active) { JOBS[JOB_AIDETECT].on_done = NULL; job_kill(&JOBS[JOB_AIDETECT]); waitpid(JOBS[JOB_AIDETECT].pid, NULL, 0); }
     ai_unlink_request(AG.hdr, AG.body);
     ai_unlink_request(ai_test_hdr, ai_test_body);
     ai_unlink_request(agent_diag_hdr, agent_diag_body);
+    unlink(ai_detect_hdr);
+    ai_detect_hdr[0] = 0;
     if (AG.pop) { popup_free(AG.pop); AG.pop = NULL; }
     for (int i = 0; i < AG.nmsg; i++) free(AG.msg[i].text);
     for (int i = 0; i < AG.nhist; i++) free(AG.hist[i]);
@@ -8760,8 +9730,9 @@ static void do_action(int a, int arg) {
     case A_ABOUT: about(); break;
     case A_AGENT: agent_toggle(); break;
     case A_AI_MODEL: ai_model_picker(); break;
+    case A_AI_DETECT: ai_detect_picker(); break;
     case A_AI_PROVIDERS: ai_providers_picker(); break;
-    case A_AI_CUSTOM: ai_custom_dialog(); break;
+    case A_AI_CUSTOM: ai_custom_dialog(-1); break;
     case A_AI_TEST: ai_load(); ai_test(ai_prov(), ai_model()); break;
     case A_AI_INSTR: ai_instructions_dialog(); break;
     case A_AI_SYSTEM: {
@@ -8796,6 +9767,7 @@ static void do_action(int a, int arg) {
         break;
     }
     case A_AI_CLEAR: if (AG.state == AG_IDLE) { ag_clear(); msg(MSG_INFO, "New agent conversation"); } else bell(); break;
+    case A_AI_SEARCH: ai_search_dialog(); break;
     default: break;
     }
     g_redraw = 1;
@@ -8807,6 +9779,7 @@ static void do_action(int a, int arg) {
 static void caret_moved(int extend) {
     undo_break = 1;
     if (!extend && !D.mark) sel_clear();
+    g_manual_scroll = 0;   /* a caret move resumes follow-scrolling */
     g_redraw = 1;
 }
 
@@ -8995,10 +9968,14 @@ static void editor_mouse(Ev *ev) {
     int y = m->y, x = m->x;
     if (m->bstate & MEV_WHEEL_UP) { scroll_view(-3); return; }
     if (m->bstate & MEV_WHEEL_DOWN) { scroll_view(3); return; }
-    if (m->bstate & BUTTON1_RELEASED) { g_dragging = 0; return; }
+    if (m->bstate & BUTTON1_RELEASED) { g_dragging = 0; g_hold = 0; g_redraw = 1; return; }
     if ((m->bstate & MEV_MOTION) && g_dragging) {
         if (y < LY.ty0) scroll_view(-1);
         if (y >= LY.ty0 + LY.th) scroll_view(1);
+        if (g_hold) {
+            g_hold_y = iclamp(y, LY.ty0, LY.ty0 + LY.th - 1);
+            g_hold_x = imin(x, LY.sb_x - 1);
+        }
         int r, c;
         pos_from_screen(iclamp(y, LY.ty0, LY.ty0 + LY.th - 1), imin(x, LY.sb_x - 1), &r, &c);
         if (g_dragging == 2) {
@@ -9057,6 +10034,10 @@ static void editor_mouse(Ev *ev) {
         return;
     }
     if (x > LY.sb_x) return;
+    g_hold = 1;
+    g_hold_y = y;
+    g_hold_x = x;
+    g_manual_scroll = 0;   /* clicking the text resumes follow-scrolling */
     int r, c;
     pos_from_screen(y, x, &r, &c);
     undo_break = 1;
@@ -9128,6 +10109,16 @@ static const struct { const char *label, *keys; int action; } WELCOME_ITEMS[] = 
     { "Start typing", "Esc", A_NONE },
 };
 
+/* Recent files filtered down to .film storyboards (indexes into RECENT). */
+static int WEL_REC[MAX_RECENT];
+static int NWEL_REC;
+
+static void welcome_recent_fill(void) {
+    NWEL_REC = 0;
+    for (int i = 0; i < NRECENT; i++)
+        if (is_film_path(RECENT[i].path)) WEL_REC[NWEL_REC++] = i;
+}
+
 static void welcome_draw(Popup *p) {
     Welcome *wl = p->data;
     WINDOW *w = p->win;
@@ -9154,18 +10145,19 @@ static void welcome_draw(Popup *p) {
         wtext(w, y, 5, WELCOME_ITEMS[i].label, sel ? contrast_on(T->accent) : T->text, bg, sel ? A_BOLD : A_NORMAL);
         wtext(w, y, p->w - 5 - utf8_cols(WELCOME_ITEMS[i].keys), WELCOME_ITEMS[i].keys, sel ? contrast_on(T->accent) : T->muted, bg, A_NORMAL);
     }
-    int nrec = imin(NRECENT, p->h - y - 4);
+    int nrec = imin(NWEL_REC, p->h - y - 4);
     if (nrec > 0) {
         y++;
         wtext(w, y++, 3, "RECENT", T->accent2, T->panel, A_BOLD);
         for (int i = 0; i < nrec; i++, y++) {
             int idx = ARRAY_LEN(WELCOME_ITEMS) + i;
+            int ri = WEL_REC[i];
             int sel = wl->sel == idx;
             uint32_t bg = sel ? T->accent : T->panel;
             wfill(w, y, 3, p->w - 6, bg);
-            wtext_fit(w, y, 5, 28, path_base(RECENT[i].path), sel ? contrast_on(T->accent) : T->text, bg, sel ? A_BOLD : A_NORMAL);
+            wtext_fit(w, y, 5, 28, path_base(RECENT[ri].path), sel ? contrast_on(T->accent) : T->text, bg, sel ? A_BOLD : A_NORMAL);
             char dir[PATH_MAX];
-            path_dir(RECENT[i].path, dir, sizeof dir);
+            path_dir(RECENT[ri].path, dir, sizeof dir);
             wtext_fit(w, y, 34, p->w - 39, dir, sel ? contrast_on(T->accent) : T->dim, bg, A_NORMAL);
         }
     }
@@ -9179,7 +10171,8 @@ static void welcome(void) {
     memset(&wl, 0, sizeof wl);
     tui_animator_init_eased(&wl.type, 1100, false, false, tui_ease_cubic_out);
     animate_for(1200);
-    int nrec = NRECENT;
+    welcome_recent_fill();
+    int nrec = NWEL_REC;
     int total = ARRAY_LEN(WELCOME_ITEMS) + nrec;
     Popup *p = popup_center(imin(LINES - 2, 9 + ARRAY_LEN(WELCOME_ITEMS) + (nrec ? nrec + 2 : 0)), 72, ANIM_DROP, welcome_draw, &wl);
     int choice = -1;
@@ -9208,7 +10201,7 @@ static void welcome(void) {
     popup_free(p);
     if (choice < 0) return;
     if (choice < ARRAY_LEN(WELCOME_ITEMS)) { if (WELCOME_ITEMS[choice].action) do_action(WELCOME_ITEMS[choice].action, -1); }
-    else load_file(RECENT[choice - ARRAY_LEN(WELCOME_ITEMS)].path);
+    else load_file(RECENT[WEL_REC[choice - ARRAY_LEN(WELCOME_ITEMS)]].path);
 }
 
 /* ================================================================== */

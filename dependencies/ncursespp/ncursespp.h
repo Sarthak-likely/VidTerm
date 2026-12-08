@@ -2240,9 +2240,11 @@ static int ncp_parse_escape(int first) {
         int motion = (b & 0x20) != 0;
         int wheel = (b & 0x40) != 0;
         if (wheel) {
+            /* SGR 1006 wheel codes: 64 = wheel up, 65 = wheel down
+             * (bit 0x01 is set only for 65, i.e. wheel down). */
             ncp_last_mouse.bstate = (b & 0x01)
-                ? 0x00000200L /* wheel up (north) */
-                : 0x00000400L; /* wheel down (south) */
+                ? 0x00000400L /* wheel down (south) */
+                : 0x00000200L; /* wheel up (north) */
         } else if (motion) {
             ncp_last_mouse.bstate = 0x00001000L; /* motion */
         } else if (release) {
