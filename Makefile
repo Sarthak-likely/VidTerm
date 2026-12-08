@@ -15,6 +15,12 @@ $(MACOS_ARM64): vidterm.c $(NCURSESPP) Makefile
 	mkdir -p $(@D)
 	$(ZIG) cc -target aarch64-macos.26.0 -std=gnu11 $(CFLAGS) $(LDFLAGS) -o $@ $< -lm
 
+install: vidterm
+	./install.sh --no-build
+
+uninstall:
+	./install.sh --uninstall
+
 test: tests/agent_test
 	./tests/agent_test
 
@@ -32,4 +38,4 @@ tcc: vidterm.c $(NCURSESPP)
 clean:
 	rm -f vidterm vidterm_asan vidterm_tcc tests/agent_test $(MACOS_ARM64)
 
-.PHONY: all macos-arm64 test asan tcc clean
+.PHONY: all macos-arm64 install uninstall test asan tcc clean

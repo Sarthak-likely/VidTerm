@@ -41,12 +41,17 @@ export SUPERTONIC_TTS="$PWD/dependencies/vidterminal/supertonic/supertonic_tts.p
 ```
 
 Set `SUPERTONIC_PYTHON` to choose a specific interpreter if the wrapper is run
-outside the default virtualenv. The wrapper can also be used directly:
+outside the default virtualenv. The wrapper needs that virtualenv's packages, so
+run it with the venv Python rather than relying on its shebang:
 
 ```sh
-dependencies/vidterminal/supertonic/supertonic_tts.py --list-voices
-dependencies/vidterminal/supertonic/supertonic_tts.py --text "Hello" --output hello.wav
+SUPERTONIC_PY=~/.local/share/pipx/venvs/supertonic/bin/python
+"$SUPERTONIC_PY" dependencies/vidterminal/supertonic/supertonic_tts.py --list-voices
+"$SUPERTONIC_PY" dependencies/vidterminal/supertonic/supertonic_tts.py --text "Hello" --output hello.wav
 ```
+
+The bundled Vidterminal engine selects this venv automatically when it is
+present, so narration inside VidTerm needs no extra environment variables.
 
 ## Offline model archive
 

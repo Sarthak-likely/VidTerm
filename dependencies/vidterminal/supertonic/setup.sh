@@ -29,9 +29,29 @@ if [ ! -x "$VENV_PYTHON" ]; then
     "$PYTHON_BIN" -m venv "$PIPX_VENV"
 fi
 
-echo "[supertonic] installing Python dependencies (network required on first run)"
-"$VENV_PYTHON" -m pip install --quiet --upgrade pip
-"$VENV_PYTHON" -m pip install --quiet -r requirements.txt
+deps_ready=1
+"$VENV_PYTHON" - <<'PY' || deps_ready=0
+import importlib
+for name in ('numpy', 'onnxruntime', 'soundfile', 'huggingface_hub', 'sounddevice'):
+    importlib.import_module(name)
+PY
+
+if [ "$deps_ready" = 1 ]; then
+    echo "[supertonic] Python dependencies already installed"
+else
+    if ! "$VENV_PYTHON" -m pip --version >/dev/null 2>&1; then
+        echo "[supertonic] bootstrapping pip in the virtualenv"
+        "$VENV_PYTHON" -m ensurepip --upgrade >/dev/null 2>&1 || true
+    fi
+    if ! "$VENV_PYTHON" -m pip --version >/dev/null 2>&1; then
+        echo "[supertonic] virtualenv has no pip; recreating $PIPX_VENV"
+        rm -rf "$PIPX_VENV"
+        "$PYTHON_BIN" -m venv "$PIPX_VENV"
+    fi
+    echo "[supertonic] installing Python dependencies (network required on first run)"
+    "$VENV_PYTHON" -m pip install --quiet --upgrade pip
+    "$VENV_PYTHON" -m pip install --quiet -r requirements.txt
+fi
 
 echo "[supertonic] installing vendored supertonic package source"
 rm -rf "$PIPX_VENV/lib/"*/site-packages/supertonic
@@ -64,4 +84,5 @@ fi
 
 echo "[supertonic] done. Narration is ready."
 echo "   Wrapper: $PWD/supertonic_tts.py"
+echo "   Direct CLI: $VENV_PYTHON $PWD/supertonic_tts.py --help"
 echo "   Set SUPERTONIC_TTS=\"$PWD/supertonic_tts.py\" if not using the bundled Vidterminal engine."

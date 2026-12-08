@@ -47,6 +47,50 @@ python3 dependencies/vidterminal/vidterminal.py check storyboard.film
 python3 dependencies/vidterminal/vidterminal.py render storyboard.film -o outputs/hello.mp4 --json
 ```
 
+## Install globally
+
+The install script builds VidTerm and keeps the executable next to its bundled engine, so the editor works from any directory:
+
+```sh
+./install.sh              # /usr/local, uses sudo when needed
+./install.sh --user       # ~/.local, no sudo
+./install.sh --prefix /opt/vidterm
+```
+
+It installs:
+
+```text
+/usr/local/bin/vidterm                       symlink
+/usr/local/lib/vidterm/vidterm               executable
+/usr/local/lib/vidterm/dependencies/...      bundled Vidterminal engine
+/usr/local/share/doc/vidterm/                README and sample storyboard
+```
+
+The symlink is resolved to the real binary, which finds its engine through `dependencies/` beside it. Do not move the executable away from that directory. `make install` does the same thing, and `./install.sh --uninstall` (or `make uninstall`) removes the installed files while keeping your settings in `~/.config/vidterm`.
+
+After installing, audit the result:
+
+```sh
+vidterm --doctor
+```
+
+The audit resolves the engine the same way the editor does and runs the engine's own doctor. It reports the executable and engine paths, Python, FFmpeg/FFprobe, curl, the config directory, and FFmpeg filters/encoders. The engine line ends with `(bundled)` for a complete install; `PATH fallback`, `VIDTERMINAL`, `config override` or `MISSING` mean the editor is using a different engine or none at all.
+
+`make install` and `make uninstall` wrap the same script; set `PREFIX=` to change the location, or `DESTDIR=` to stage an install for packaging without running the editor audit.
+
+### What works after a global install
+
+| Feature | Needs |
+| --- | --- |
+| Editing, highlighting, navigation, help | nothing beyond the install |
+| Checking and rendering `.film` → MP4 | Python 3.10+ and FFmpeg/FFprobe with `libx264` |
+| Titles and gradients | FFmpeg `drawtext` and `gradients`, plus a font |
+| AI agent, web search, fetch URL | `curl` and a configured model/search provider |
+| Narration (`say "..."`) | optional Supertonic setup, see below |
+| In-editor WAV preview and UI sounds | Linux ALSA; unavailable on macOS |
+
+If the audit reports the engine as `MISSING`, the executable was moved away from `PREFIX/lib/vidterm/dependencies`; reinstall or set `VIDTERMINAL=/path/to/vidterminal.py`. The installer does not install the speech model; `./install.sh --with-narration` runs the Supertonic setup and downloads it on first use.
+
 ## Optional: narration with Supertonic
 
 Narration lines (`say "..."` in a `.film` storyboard) use the [Supertonic](https://github.com/Supertone-Inc/supertonic) TTS engine. This is optional; editing, checking and silent renders work without it. The wrapper, vendored Python package and setup script are included in this checkout.

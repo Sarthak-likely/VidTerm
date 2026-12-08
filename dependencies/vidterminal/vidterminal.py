@@ -418,9 +418,15 @@ def supertonic_command():
         python = shutil.which(os.path.expanduser(python))
         if not python:
             return None
+        return [python, script]
+    # The setup script installs the engine into this venv. Prefer it over the
+    # wrapper's shebang, which may point at a system Python without the deps.
     venv = Path.home() / '.local/share/pipx/venvs/supertonic/bin/python'
-    return [python, script] if python else ([script] if os.access(script, os.X_OK) else
-                                         [str(venv) if venv.is_file() else sys.executable, script])
+    if venv.is_file():
+        return [str(venv), script]
+    if os.access(script, os.X_OK):
+        return [script]
+    return [sys.executable, script]
 
 
 def run(cmd, label, verbose=False, timeout=None, cwd=None):

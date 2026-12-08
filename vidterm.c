@@ -10211,7 +10211,8 @@ static void usage(void) {
     printf("%s %s — a storyboard editor for Vidterminal\n\n"
            "usage: vidterm [file]\n\n"
            "  -h, --help      show this help\n"
-           "  --version       print the version\n\n"
+           "  --version       print the version\n"
+           "  --doctor        check the executable, bundled engine and external tools\n\n"
            "Uses the bundled Vidterminal engine by default.\n"
            "Override: VIDTERMINAL=/path/to/vidterminal.py\n", APP_NAME, APP_VERSION);
 }
@@ -10239,11 +10240,109 @@ static void shutdown_ui(void) {
     endwin();
 }
 
+/* `--doctor` audits an installed copy without needing a terminal. It uses the
+ * same executable-relative lookup as the editor, so it also catches a binary
+ * that was moved away from its dependencies. */
+static void doctor_indent(const char *text) {
+    for (const char *p = text; p && *p;) {
+        const char *nl = strchr(p, '\n');
+        int n = nl ? (int)(nl - p) : (int)strlen(p);
+        printf("    %.*s\n", n, p);
+        if (!nl) break;
+        p = nl + 1;
+    }
+}
+
+static const char *doctor_tool(const char *name, char *out, size_t n) {
+    if (vt_find_command(name, out)) return out;
+    scopy(out, n, "missing");
+    return out;
+}
+
+static int doctor_cmd(const char *arg0) {
+    char path[PATH_MAX];
+    char py_path[PATH_MAX], ff_path[PATH_MAX], fp_path[PATH_MAX], cu_path[PATH_MAX];
+
+    printf("%s %s\n", APP_NAME, APP_VERSION);
+#if defined(__APPLE__)
+    printf("  %-11s macOS", "platform");
+#elif defined(__linux__)
+    printf("  %-11s Linux", "platform");
+#else
+    printf("  %-11s POSIX", "platform");
+#endif
+#if defined(__x86_64__) || defined(__amd64__)
+    printf(" x86_64\n");
+#elif defined(__aarch64__) || defined(__arm64__)
+    printf(" arm64\n");
+#else
+    printf(" (unknown)\n");
+#endif
+
+    config_load();
+    vt_init(arg0);
+    vt_locate(vt_dir);
+    printf("  %-11s %s\n", "executable", vt_dir[0] ? vt_dir : ".");
+    const char *engine_src = "bundled";
+    char bundled[PATH_MAX];
+    if (S.vt_path[0] && file_exists(S.vt_path)) engine_src = "config override";
+    else if (getenv("VIDTERMINAL") && *getenv("VIDTERMINAL") && file_exists(getenv("VIDTERMINAL")))
+        engine_src = "VIDTERMINAL";
+    else {
+        bundled[0] = 0;
+        if (vt_dir[0]) path_join(bundled, sizeof bundled, vt_dir, "dependencies/vidterminal/vidterminal.py");
+        if (!file_exists(bundled)) engine_src = "PATH fallback";
+    }
+    if (vt_ok) printf("  %-11s %s (%s)\n", "engine", VT, engine_src);
+    else printf("  %-11s %s\n", "engine", "MISSING");
+
+    const char *py = doctor_tool("python3", py_path, sizeof py_path);
+    printf("  %-11s %s\n", "python3", py);
+    const char *ff = doctor_tool("ffmpeg", ff_path, sizeof ff_path);
+    printf("  %-11s %s\n", "ffmpeg", ff);
+    const char *fp = doctor_tool("ffprobe", fp_path, sizeof fp_path);
+    printf("  %-11s %s\n", "ffprobe", fp);
+    const char *cu = doctor_tool("curl", cu_path, sizeof cu_path);
+    printf("  %-11s %s\n", "curl", cu);
+
+    config_dir(path, sizeof path);
+    printf("  %-11s %s\n", "config", path);
+
+    if (!vt_ok) {
+        printf("\n  The bundled engine was not found next to the executable.\n"
+               "  Reinstall with ./install.sh, or set VIDTERMINAL=/path/to/vidterminal.py.\n");
+        return 1;
+    }
+    if (!strcmp(py, "missing"))
+        printf("\n  Python 3.10+ is required for checking and rendering storyboards.\n");
+
+    char *args[] = { "doctor", NULL };
+    char *out = NULL, *err = NULL;
+    printf("\n  Engine report:\n");
+    int st = run_capture(args, NULL, NULL, &out, &err);
+    if (out && *out) doctor_indent(out);
+    else if (err && *err) doctor_indent(err);
+    int render_ok = strcmp(ff, "missing") && strcmp(fp, "missing");
+    if (st != 0) {
+        printf("\n  The engine is installed but not fully ready.\n");
+        if (!render_ok)
+            printf("  Install FFmpeg and FFprobe (with libx264) to check and render videos.\n");
+        else
+            printf("  See the engine report above for missing filters, fonts or encoders.\n");
+    }
+    if (!strcmp(cu, "missing"))
+        printf("\n  Note: curl is missing, so the agent's web search and fetch tools are unavailable.\n");
+    free(out);
+    free(err);
+    return st == 0 ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
     const char *file = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) { usage(); return 0; }
         if (!strcmp(argv[i], "--version")) { printf("%s %s (%s)\n", APP_NAME, APP_VERSION, curses_version()); return 0; }
+        if (!strcmp(argv[i], "--doctor")) return doctor_cmd(argv[0]);
         file = argv[i];
     }
     if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) {
